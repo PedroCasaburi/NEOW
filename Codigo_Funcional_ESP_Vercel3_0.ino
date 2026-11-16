@@ -61,12 +61,14 @@ const char* webPassword = "Gbxm#1853";
 const char* updatePassword = "Gbxm#1853";
 
 // ============================================================
-// HOSTNAME E IDENTIFICAÇÃO DO CAPACETE (MULTI-ESP32)
+// HOSTNAME E IDENTIFICAÇÃO DO CAPACETE (MULTI-ESP32 DINÂMICO)
 // ============================================================
-
+// Deixe em branco ("") para que cada ESP32 utilize automaticamente
+// seu endereço MAC físico exclusivo (permitindo +2 ESP32 simultâneos
+// sem conflito e sem dados de seed).
 const char* hostname = "ESP32-SENSORES";
-const char* helmetId = "HELM-001";
-const char* serialNumber = "CAP-2026-ESP01";
+const char* helmetId = "";
+const char* serialNumber = "";
 
 // ============================================================
 // SERVIDOR WEB
@@ -1675,21 +1677,30 @@ String gerarJSONDados() {
 
   json += "\",";
 
+  String mac = WiFi.macAddress();
+  String macSuffix = mac;
+  macSuffix.replace(":", "");
+  if (macSuffix.length() > 6) {
+    macSuffix = macSuffix.substring(macSuffix.length() - 6);
+  }
+  String resolvedHelmetId = strlen(helmetId) > 0 ? String(helmetId) : ("ESP-" + macSuffix);
+  String resolvedSerial = strlen(serialNumber) > 0 ? String(serialNumber) : ("CAP-ESP-" + macSuffix);
+
   json += "\"macAddress\":\"";
 
-  json += WiFi.macAddress();
+  json += mac;
 
   json += "\",";
 
   json += "\"helmetId\":\"";
 
-  json += helmetId;
+  json += resolvedHelmetId;
 
   json += "\",";
 
   json += "\"serialNumber\":\"";
 
-  json += serialNumber;
+  json += resolvedSerial;
 
   json += "\",";
 

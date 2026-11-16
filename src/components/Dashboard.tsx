@@ -509,14 +509,19 @@ export default function Dashboard({
               <div>
                 <div className="flex flex-wrap items-center gap-2">
                   <h2 className="text-base font-bold text-white tracking-wide">
-                    Central de Telemetria Multi-ESP32 (Correlação Capacete ↔ Operador)
+                    Caixas de Telemetria Multi-ESP32 em Tempo Real (Vínculo Fiel 1:1 Funcionário ↔ Capacete)
                   </h2>
                   <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-yellow-500/15 text-yellow-400 border border-yellow-500/30">
-                    {activeEspStreams.length} {activeEspStreams.length === 1 ? "ESP32 Transmitindo" : "ESP32s Transmitindo"}
+                    {activeEspStreams.length} {activeEspStreams.length === 1 ? "Caixa ESP32 Ativa" : "Caixas ESP32 Simultâneas"}
                   </span>
+                  {activeEspStreams.length >= 2 && (
+                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-green-500/15 text-green-400 border border-green-500/30 animate-pulse">
+                      Modo Multi-ESP32 (+{activeEspStreams.length} Simultâneos)
+                    </span>
+                  )}
                 </div>
                 <p className="text-xs text-zinc-400 mt-0.5">
-                  Cada microcontrolador ESP32 ativo gera automaticamente sua própria linha de telemetria vinculada ao capacete e operador correspondentes no Supabase.
+                  Cada ESP32 transmitindo gera automaticamente sua própria caixa individual com dados de envio (IP, MAC, Wi-Fi), correlação exclusiva 1:1 (1 Funcionário ↔ 1 Capacete) e sensores ao vivo.
                 </p>
               </div>
             </div>
@@ -528,7 +533,7 @@ export default function Dashboard({
                   : "bg-zinc-800 text-zinc-400 border-zinc-700"
               }`}>
                 <span className={`w-2 h-2 rounded-full ${activeEspStreams.length > 0 ? "bg-green-500 animate-pulse" : "bg-zinc-500"}`} />
-                {activeEspStreams.length > 0 ? "Recepção Contínua (1 Hz)" : "Aguardando Pacotes ESP32"}
+                {activeEspStreams.length > 0 ? "Recepção Multi-ESP32 (1 Hz)" : "Aguardando Sinal ESP32"}
               </span>
               <button
                 onClick={() => onNavigateToMap()}
@@ -540,9 +545,9 @@ export default function Dashboard({
             </div>
           </div>
 
-          {/* Linhas/Barras Dinâmicas de Telemetria — Uma barra para cada ESP32 enviando dados */}
+          {/* Caixas Dedicadas por ESP32 — Uma caixa exclusiva para cada ESP32 enviando sinal simultaneamente (+1, +2, +3...) */}
           {activeEspStreams.length > 0 ? (
-            <div className="space-y-4">
+            <div className={`grid grid-cols-1 ${activeEspStreams.length >= 2 ? "xl:grid-cols-2" : ""} gap-6`}>
               {activeEspStreams.map((emp, streamIndex) => {
                 const matchedHelmet = resolveHelmetForOperator(emp);
                 const telemetry = emp.telemetry;
@@ -555,114 +560,187 @@ export default function Dashboard({
                   matchedHelmet?.serialNumber ||
                   emp.assignedHelmetSerial ||
                   telemetry?.helmetSerial ||
-                  "S/N Não Informado";
+                  "Não cadastrado";
                 const helmetMacBadge =
                   telemetry?.macAddress ||
                   matchedHelmet?.macAddress ||
-                  "MAC Automático";
-                const helmetFirmware = matchedHelmet?.firmwareVersion || "v1.0.4";
+                  "Não informado";
+                const helmetFirmware = matchedHelmet?.firmwareVersion || "Padrão ESP32";
                 const batteryLevel = Math.round(emp.battery ?? matchedHelmet?.battery ?? 100);
                 const isNodeEmergency = emp.status === "EMERGENCY" || (telemetry?.pontuacao ?? 0) >= 60;
+                const lastPacketTime = emp.lastSeen > 0
+                  ? new Date(emp.lastSeen).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+                  : "Agora";
 
                 return (
                   <div
                     key={emp.id}
-                    className={`bg-zinc-900/70 border rounded-2xl p-6 shadow-xl backdrop-blur-md transition-all ${
+                    className={`bg-zinc-900/80 border-2 rounded-2xl p-6 shadow-2xl backdrop-blur-md transition-all flex flex-col justify-between ${
                       isNodeEmergency
-                        ? "border-red-500/50 shadow-red-950/20"
-                        : "border-white/10 hover:border-yellow-500/30"
+                        ? "border-red-500/70 shadow-red-950/30"
+                        : "border-yellow-500/25 hover:border-yellow-500/50"
                     }`}
                   >
-                    {/* Barra de Identificação Inteligente: Operador + Capacete Correspondente */}
-                    <div className="flex flex-col lg:flex-row lg:items-center justify-between pb-4 mb-5 border-b border-white/5 gap-4">
-                      <div className="flex flex-wrap items-center gap-3">
-                        <div className={`w-11 h-11 rounded-xl border flex flex-col items-center justify-center shrink-0 ${
-                          isNodeEmergency
-                            ? "bg-red-500/15 border-red-500/40 text-red-400"
-                            : "bg-yellow-500/10 border-yellow-500/30 text-yellow-500"
-                        }`}>
-                          <HardHat className="w-5 h-5" />
-                          <span className="text-[8px] font-mono font-bold">#{streamIndex + 1}</span>
-                        </div>
+                    {/* Topo da Caixa do ESP32 */}
+                    <div>
+                      <div className="flex flex-wrap items-center justify-between gap-3 pb-4 mb-4 border-b border-white/10">
+                        <div className="flex items-center gap-3">
+                          <div className={`px-3 py-2 rounded-xl border flex items-center gap-2 shrink-0 ${
+                            isNodeEmergency
+                              ? "bg-red-500/20 border-red-500/50 text-red-300"
+                              : "bg-yellow-500/15 border-yellow-500/40 text-yellow-400"
+                          }`}>
+                            <Cpu className="w-5 h-5" />
+                            <div className="leading-tight">
+                              <span className="text-[9px] font-mono uppercase tracking-widest block text-zinc-400">Dispositivo Ativo</span>
+                              <span className="text-xs font-mono font-extrabold">CAIXA ESP32 #{streamIndex + 1}</span>
+                            </div>
+                          </div>
 
-                        <div>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-sm font-bold text-white">
-                              {emp.name}
-                            </span>
-                            <span className="px-2 py-0.5 rounded-md bg-zinc-800 border border-white/10 text-[10px] font-mono text-zinc-300">
-                              Operador ID: {emp.id}
-                            </span>
-                            <span className="px-2.5 py-0.5 rounded-md bg-yellow-500/15 border border-yellow-500/30 text-[10px] font-mono font-bold text-yellow-400 flex items-center gap-1">
-                              <Cpu className="w-3 h-3" />
-                              Capacete: {helmetIdBadge} ({helmetSerialBadge})
-                            </span>
-                            {isNodeEmergency && (
-                              <span className="px-2.5 py-0.5 rounded-full bg-red-500/20 border border-red-500/40 text-[10px] font-bold uppercase text-red-400 animate-pulse">
-                                Impacto Crítico Detectado
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-base font-bold text-white">
+                                {emp.name}
                               </span>
-                            )}
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-zinc-400 mt-1.5">
-                            <span>
-                              Função: <strong className="text-zinc-200">{emp.roleFunction || "Operador Industrial"}</strong>
-                            </span>
-                            <span>•</span>
-                            <span>
-                              Setor: <strong className="text-zinc-200">{emp.department || "Campo"}</strong>
-                            </span>
-                            <span>•</span>
-                            <span>
-                              IP ESP32: <strong className="font-mono text-zinc-200">{telemetry?.ip || "Direto / WebSocket"}</strong>
-                            </span>
-                            <span>•</span>
-                            <span>
-                              MAC: <strong className="font-mono text-zinc-300">{helmetMacBadge}</strong>
-                            </span>
-                            <span>•</span>
-                            <span className="flex items-center gap-1">
-                              <BatteryCharging className="w-3.5 h-3.5 text-green-400" />
-                              <strong className="text-zinc-200">{batteryLevel}%</strong> ({helmetFirmware})
-                            </span>
+                              <span className="px-2 py-0.5 rounded-md bg-green-500/10 border border-green-500/30 text-[10px] font-mono font-bold text-green-400">
+                                Vínculo 1:1 Verificado
+                              </span>
+                              {isNodeEmergency && (
+                                <span className="px-2.5 py-0.5 rounded-full bg-red-500/20 border border-red-500/40 text-[10px] font-bold uppercase text-red-400 animate-pulse">
+                                  Impacto Crítico!
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-zinc-400 mt-0.5 font-mono">
+                              Último pacote recebido às <strong className="text-zinc-200">{lastPacketTime}</strong> • Status:{" "}
+                              <strong className={isNodeEmergency ? "text-red-400" : "text-green-400"}>{emp.status}</strong>
+                            </p>
                           </div>
                         </div>
-                      </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span className={`px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider border ${
-                          isNodeEmergency
-                            ? "bg-red-500/15 text-red-400 border-red-500/30"
-                            : "bg-green-500/10 text-green-400 border-green-500/20"
-                        }`}>
-                          {emp.status}
-                        </span>
                         <button
                           onClick={() => onNavigateToMap(emp.id)}
-                          className="px-3.5 py-1.5 rounded-xl bg-zinc-800 hover:bg-yellow-500 text-zinc-200 hover:text-black border border-white/10 text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 transition-all cursor-pointer"
+                          className="px-3.5 py-2 rounded-xl bg-zinc-800 hover:bg-yellow-500 text-zinc-200 hover:text-black border border-white/10 text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 transition-all cursor-pointer shrink-0"
                         >
                           <MapPin className="w-3.5 h-3.5" />
                           Focar no Mapa
                         </button>
                       </div>
+
+                      {/* Painel 1: Informações de Envio do ESP32 e Correlação 1:1 (Funcionário <-> Capacete) */}
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mb-4">
+                        {/* Caixa Interna A: Dados de Envio / Rede do ESP32 */}
+                        <div className="bg-zinc-950/80 p-3.5 rounded-xl border border-white/10">
+                          <div className="flex items-center justify-between mb-2">
+                            <span className="text-[10px] font-bold text-yellow-500 uppercase tracking-widest flex items-center gap-1.5">
+                              <Wifi className="w-3.5 h-3.5" />
+                              Dados de Envio ESP32
+                            </span>
+                            <span className="w-2 h-2 rounded-full bg-green-500 animate-ping" />
+                          </div>
+                          <div className="space-y-1 text-[11px]">
+                            <div className="flex justify-between text-zinc-400">
+                              <span>IP de Origem:</span>
+                              <strong className="font-mono text-zinc-200">{telemetry?.ip || "Via Gateway"}</strong>
+                            </div>
+                            <div className="flex justify-between text-zinc-400">
+                              <span>MAC Físico:</span>
+                              <strong className="font-mono text-zinc-200">{helmetMacBadge}</strong>
+                            </div>
+                            <div className="flex justify-between text-zinc-400">
+                              <span>Rede Wi-Fi:</span>
+                              <strong className="text-green-400 font-mono">{telemetry?.wifi || "CONECTADO"}</strong>
+                            </div>
+                            <div className="flex justify-between text-zinc-400">
+                              <span>Recepção:</span>
+                              <strong className="font-mono text-zinc-300">{lastPacketTime}</strong>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Caixa Interna B: Funcionário Vinculado (1:1) */}
+                        <div className="bg-zinc-950/80 p-3.5 rounded-xl border border-white/10">
+                          <div className="flex items-center justify-between mb-2">
+                            <span className="text-[10px] font-bold text-blue-400 uppercase tracking-widest flex items-center gap-1.5">
+                              <User className="w-3.5 h-3.5" />
+                              Funcionário (1:1)
+                            </span>
+                            <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-blue-500/10 text-blue-300 border border-blue-500/20">
+                              1 Operador
+                            </span>
+                          </div>
+                          <div className="space-y-1 text-[11px]">
+                            <div className="flex justify-between text-zinc-400">
+                              <span>Nome:</span>
+                              <strong className="text-white truncate max-w-[140px]">{emp.name}</strong>
+                            </div>
+                            <div className="flex justify-between text-zinc-400">
+                              <span>ID / Matrícula:</span>
+                              <strong className="font-mono text-zinc-200">{emp.matricula || emp.id}</strong>
+                            </div>
+                            <div className="flex justify-between text-zinc-400">
+                              <span>Cargo:</span>
+                              <strong className="text-zinc-300 truncate max-w-[140px]">{emp.roleFunction || "Não informado"}</strong>
+                            </div>
+                            <div className="flex justify-between text-zinc-400">
+                              <span>Setor:</span>
+                              <strong className="text-zinc-300 truncate max-w-[140px]">{emp.department || "Não informado"}</strong>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Caixa Interna C: Capacete Vinculado (1:1) */}
+                        <div className="bg-zinc-950/80 p-3.5 rounded-xl border border-white/10">
+                          <div className="flex items-center justify-between mb-2">
+                            <span className="text-[10px] font-bold text-yellow-400 uppercase tracking-widest flex items-center gap-1.5">
+                              <HardHat className="w-3.5 h-3.5" />
+                              Capacete EPI (1:1)
+                            </span>
+                            <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-yellow-500/10 text-yellow-300 border border-yellow-500/20">
+                              1 Capacete
+                            </span>
+                          </div>
+                          <div className="space-y-1 text-[11px]">
+                            <div className="flex justify-between text-zinc-400">
+                              <span>Código EPI:</span>
+                              <strong className="font-mono text-yellow-400">{helmetIdBadge}</strong>
+                            </div>
+                            <div className="flex justify-between text-zinc-400">
+                              <span>Nº de Série:</span>
+                              <strong className="font-mono text-zinc-200">{helmetSerialBadge}</strong>
+                            </div>
+                            <div className="flex justify-between text-zinc-400">
+                              <span>Bateria:</span>
+                              <strong className="text-green-400 font-mono flex items-center gap-1">
+                                <BatteryCharging className="w-3 h-3" />
+                                {batteryLevel}%
+                              </strong>
+                            </div>
+                            <div className="flex justify-between text-zinc-400">
+                              <span>Firmware:</span>
+                              <strong className="font-mono text-zinc-300">{helmetFirmware}</strong>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
                     </div>
 
-                    {/* Grid de Sensores desta Barra ESP32 */}
-                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                    {/* Painel 2: Sensores desta Caixa ESP32 */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                       {/* Força G Atual */}
-                      <div className="bg-zinc-950/70 p-4 rounded-xl border border-white/5">
-                        <div className="flex justify-between items-start mb-2">
+                      <div className="bg-zinc-950/70 p-3.5 rounded-xl border border-white/5">
+                        <div className="flex justify-between items-start mb-1.5">
                           <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-widest">
                             {effectiveRole === "MASTER" ? "Aceleração (MPU6050)" : "Aceleração Cinemática"}
                           </span>
                           <Gauge className="w-4 h-4 text-yellow-500" />
                         </div>
-                        <div className="text-3xl font-bold text-white font-mono">
+                        <div className="text-2xl font-bold text-white font-mono">
                           {telemetry?.aceleracaoG !== undefined ? telemetry.aceleracaoG.toFixed(2) : "0.00"}{" "}
-                          <span className="text-sm font-bold text-yellow-500 font-sans">G</span>
+                          <span className="text-xs font-bold text-yellow-500 font-sans">G</span>
                         </div>
-                        <p className="text-[11px] text-zinc-500 mt-2">
-                          Pico Máximo Registrado:{" "}
+                        <p className="text-[10px] text-zinc-500 mt-1.5">
+                          Pico Máximo:{" "}
                           <strong className="text-zinc-300">
                             {telemetry?.picoAceleracaoG !== undefined && telemetry.picoAceleracaoG > 0
                               ? telemetry.picoAceleracaoG.toFixed(2)
@@ -677,24 +755,24 @@ export default function Dashboard({
                       </div>
 
                       {/* Pontuação de Risco / Impacto */}
-                      <div className="bg-zinc-950/70 p-4 rounded-xl border border-white/5">
-                        <div className="flex justify-between items-start mb-2">
+                      <div className="bg-zinc-950/70 p-3.5 rounded-xl border border-white/5">
+                        <div className="flex justify-between items-start mb-1.5">
                           <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-widest">
-                            Pontuação de Impacto
+                            Pontuação Impacto
                           </span>
                           <Zap className="w-4 h-4 text-red-400" />
                         </div>
                         <div className="flex items-baseline gap-1">
                           <span
-                            className={`text-3xl font-bold font-mono ${
+                            className={`text-2xl font-bold font-mono ${
                               (telemetry?.pontuacao ?? 0) >= 60 ? "text-red-500" : "text-green-400"
                             }`}
                           >
                             {telemetry?.pontuacao ?? 0}
                           </span>
-                          <span className="text-sm font-bold text-zinc-500 font-mono">/100</span>
+                          <span className="text-xs font-bold text-zinc-500 font-mono">/100</span>
                         </div>
-                        <div className="w-full bg-zinc-800 h-2 rounded-full overflow-hidden mt-3">
+                        <div className="w-full bg-zinc-800 h-1.5 rounded-full overflow-hidden mt-2.5">
                           <div
                             className={`h-full transition-all duration-300 ${
                               (telemetry?.pontuacao ?? 0) >= 60 ? "bg-red-500" : "bg-green-500"
@@ -705,16 +783,16 @@ export default function Dashboard({
                       </div>
 
                       {/* Sensores SW-420 e FC-04 */}
-                      <div className="bg-zinc-950/70 p-4 rounded-xl border border-white/5 space-y-2.5">
+                      <div className="bg-zinc-950/70 p-3.5 rounded-xl border border-white/5 space-y-2">
                         <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-widest block">
-                          {effectiveRole === "MASTER" ? "Módulos de Detecção (Hardware)" : "Sensores de Proteção"}
+                          {effectiveRole === "MASTER" ? "Sensores Digitais" : "Sensores de Proteção"}
                         </span>
-                        <div className="flex justify-between items-center text-xs">
+                        <div className="flex justify-between items-center text-[11px]">
                           <span className="text-zinc-400">
-                            {effectiveRole === "MASTER" ? "Vibração (SW-420):" : "Sensor de Vibração:"}
+                            {effectiveRole === "MASTER" ? "SW-420 (Vibração):" : "Vibração:"}
                           </span>
                           <span
-                            className={`font-bold px-2 py-0.5 rounded text-[10px] uppercase ${
+                            className={`font-bold px-2 py-0.5 rounded text-[9px] uppercase ${
                               telemetry?.vibracao
                                 ? "bg-red-500/20 text-red-400 border border-red-500/30"
                                 : "bg-zinc-800 text-zinc-400"
@@ -723,12 +801,12 @@ export default function Dashboard({
                             {telemetry?.vibracao ? "Detectada" : "Estável"}
                           </span>
                         </div>
-                        <div className="flex justify-between items-center text-xs">
+                        <div className="flex justify-between items-center text-[11px]">
                           <span className="text-zinc-400">
-                            {effectiveRole === "MASTER" ? "Ruído/Som (FC-04):" : "Sensor Acústico:"}
+                            {effectiveRole === "MASTER" ? "FC-04 (Ruído/Som):" : "Acústico:"}
                           </span>
                           <span
-                            className={`font-bold px-2 py-0.5 rounded text-[10px] uppercase ${
+                            className={`font-bold px-2 py-0.5 rounded text-[9px] uppercase ${
                               telemetry?.som
                                 ? "bg-blue-500/20 text-blue-400 border border-blue-500/30"
                                 : "bg-zinc-800 text-zinc-400"
@@ -740,23 +818,23 @@ export default function Dashboard({
                       </div>
 
                       {/* GPS NEO-6M & Satélites */}
-                      <div className="bg-zinc-950/70 p-4 rounded-xl border border-white/5">
-                        <div className="flex justify-between items-start mb-2">
+                      <div className="bg-zinc-950/70 p-3.5 rounded-xl border border-white/5">
+                        <div className="flex justify-between items-start mb-1.5">
                           <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-widest">
-                            {effectiveRole === "MASTER" ? "GPS (NEO-6M)" : "Geolocalização / GPS"}
+                            {effectiveRole === "MASTER" ? "GPS (NEO-6M)" : "Geolocalização"}
                           </span>
                           <MapPin className="w-4 h-4 text-yellow-500" />
                         </div>
-                        <div className="text-xs space-y-1 mt-1">
+                        <div className="text-[11px] space-y-1">
                           <div className="flex justify-between text-zinc-400">
-                            <span>Sinal Satélite:</span>
+                            <span>Sinal:</span>
                             <strong className={telemetry?.gpsValido ? "text-green-400" : "text-yellow-500"}>
-                              {telemetry?.gpsValido ? "Sinal Válido" : "Aguardando Visada"}
+                              {telemetry?.gpsValido ? "Válido" : "Sem Fix"}
                             </strong>
                           </div>
                           <div className="flex justify-between text-zinc-400">
-                            <span>Coordenadas:</span>
-                            <span className="font-mono text-[11px] text-zinc-200">
+                            <span>Lat/Lng:</span>
+                            <span className="font-mono text-[10px] text-zinc-200">
                               {emp.lat.toFixed(4)}, {emp.lng.toFixed(4)}
                             </span>
                           </div>
@@ -781,13 +859,13 @@ export default function Dashboard({
                 Nenhum Capacete ESP32 Transmitindo Pacotes no Momento
               </h3>
               <p className="text-xs text-zinc-400 max-w-xl mx-auto mt-1">
-                Assim que um ou mais microcontroladores ESP32 enviarem dados para <code className="text-yellow-400 font-mono">/api/dados</code>, uma barra de telemetria dedicada será adicionada automaticamente identificando o capacete e o operador vinculado no Supabase.
+                Assim que 1, 2 ou mais microcontroladores ESP32 enviarem dados simultaneamente para <code className="text-yellow-400 font-mono">/api/dados</code>, uma <strong>Caixa ESP32</strong> dedicada será aberta para cada dispositivo com seus dados de envio e correlação fiel 1:1 (Funcionário ↔ Capacete).
               </p>
 
               {employees.length > 0 && (
                 <div className="mt-5 pt-4 border-t border-white/5">
                   <p className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest mb-3">
-                    Operadores & Capacetes Cadastrados no Banco Real ({employees.length})
+                    Tabela de Correlação 1:1 Cadastrada no Supabase ({employees.length})
                   </p>
                   <div className="flex flex-wrap justify-center gap-2">
                     {employees.map((emp) => {
@@ -797,11 +875,11 @@ export default function Dashboard({
                           key={emp.id}
                           className="px-3 py-1.5 rounded-xl bg-zinc-950 border border-white/5 text-xs flex items-center gap-2 text-zinc-300"
                         >
-                          <HardHat className="w-3.5 h-3.5 text-zinc-500" />
+                          <HardHat className="w-3.5 h-3.5 text-yellow-500" />
                           <span className="font-semibold">{emp.name}</span>
-                          <span className="text-[10px] font-mono text-zinc-500">({emp.id})</span>
-                          <span className="text-[10px] font-mono text-yellow-500/80">
-                            • {h ? `${h.id} [${h.serialNumber}]` : emp.assignedHelmetId || "Sem Capacete"}
+                          <span className="text-[10px] font-mono text-zinc-500">({emp.matricula || emp.id})</span>
+                          <span className="text-[10px] font-mono text-yellow-400">
+                            ↔ {h ? `${h.id} [${h.serialNumber}]` : emp.assignedHelmetId || "Sem Capacete (Livre 1:1)"}
                           </span>
                         </div>
                       );

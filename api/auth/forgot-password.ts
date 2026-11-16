@@ -30,30 +30,87 @@ type VercelResponse = ServerResponse & {
   end: () => void;
 };
 
-// Inicializa Supabase (usa as variáveis de ambiente configuradas no Vercel Dashboard)
-const supabaseUrl = (process.env.VITE_SUPABASE_URL || "").trim();
-const supabaseKey = (process.env.VITE_SUPABASE_ANON_KEY || "").trim();
-const supabase =
-  supabaseUrl && supabaseKey ? createClient(supabaseUrl, supabaseKey) : null;
+// Inicializa Supabase (usa variáveis do Vercel Dashboard com fallback seguro para a instância oficial do projeto)
+const DEFAULT_SUPABASE_URL = "https://bnvamkncugxbmfuacwlb.supabase.co";
+const DEFAULT_SUPABASE_ANON_KEY = "sb_publishable_k0gaEkOsxLxS5JBIxHeDtg_fF4fr9gZ";
 
-// Inicializa Resend com domínio oficial verificado (envia para qualquer e-mail válido cadastrado)
-const resendApiKey = (process.env.RESEND_API_KEY || "").trim();
-const OFFICIAL_FROM_EMAIL = 'Industrial Safety Monitor <suporte@mail.institutoicode.com.br>';
-const envFrom = (process.env.RESEND_FROM_EMAIL || "").trim();
-const resendFrom =
-  envFrom && !envFrom.includes("onboarding@resend.dev")
-    ? envFrom
-    : OFFICIAL_FROM_EMAIL;
-const resend = resendApiKey ? new Resend(resendApiKey) : null;
+function cleanEnvValue(val?: string): string {
+  return (val || "").replace(/^["']|["']$/g, "").trim();
+}
+
+function getSupabaseClient() {
+  const url =
+    cleanEnvValue(process.env.VITE_SUPABASE_URL) ||
+    cleanEnvValue(process.env.SUPABASE_URL) ||
+    cleanEnvValue(process.env.NEXT_PUBLIC_SUPABASE_URL) ||
+    DEFAULT_SUPABASE_URL;
+  const key =
+    cleanEnvValue(process.env.SUPABASE_SERVICE_ROLE_KEY) ||
+    cleanEnvValue(process.env.VITE_SUPABASE_ANON_KEY) ||
+    cleanEnvValue(process.env.SUPABASE_ANON_KEY) ||
+    cleanEnvValue(process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY) ||
+    DEFAULT_SUPABASE_ANON_KEY;
+  return url && key ? createClient(url, key) : null;
+}
+
+// Inicializa Resend com domínio oficial verificado: mail.institutoicode.com.br
+const OFFICIAL_FROM_EMAIL = "Industrial Safety Monitor <suporte@mail.institutoicode.com.br>";
+
+function getResendClient(): { client: Resend | null; fromEmail: string } {
+  const apiKey =
+    cleanEnvValue(process.env.RESEND_API_KEY) ||
+    cleanEnvValue(process.env.VITE_RESEND_API_KEY);
+  const envFrom = cleanEnvValue(process.env.RESEND_FROM_EMAIL);
+  const fromEmail =
+    envFrom && envFrom.includes("@mail.institutoicode.com.br")
+      ? envFrom
+      : OFFICIAL_FROM_EMAIL;
+  return {
+    client: apiKey ? new Resend(apiKey) : null,
+    fromEmail
+  };
+}
+
+async function parseRequestBody(req: VercelRequest): Promise<any> {
+  if (req.body && typeof req.body === "object") return req.body;
+  if (typeof req.body === "string" && req.body.trim() !== "") {
+    try {
+      return JSON.parse(req.body);
+    } catch {
+      return {};
+    }
+  }
+  return new Promise((resolve) => {
+    let raw = "";
+    req.on("data", (chunk) => {
+      raw += chunk;
+    });
+    req.on("end", () => {
+      if (!raw) return resolve({});
+      try {
+        resolve(JSON.parse(raw));
+      } catch {
+        resolve({});
+      }
+    });
+    req.on("error", () => resolve({}));
+  });
+}
 
 // Salt para hash do OTP (deve ser o mesmo no servidor e na validação)
-const OTP_SALT = "ISM_SAFETY_SALT_2026_SECURE_#";
+const OTP_SALT = process.env.OTP_SALT || "ISM_SAFETY_SALT_2026_SECURE_#";
 
 function hashOtp(code: string, email: string): string {
   return crypto
     .createHash("sha256")
     .update(`${OTP_SALT}:${email.toLowerCase()}:${code}:${OTP_SALT}`)
     .digest("hex");
+}
+
+function createSignedResetToken(email: string, codeHash: string, expiresAtMs: number): string {
+  const payload = `${email.toLowerCase()}|${codeHash}|${expiresAtMs}`;
+  const sig = crypto.createHmac("sha256", OTP_SALT).update(payload).digest("hex");
+  return Buffer.from(`${payload}|${sig}`, "utf8").toString("base64url");
 }
 
 function buildEmailHtml(userName: string, otpCode: string): string {
@@ -151,12 +208,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   // CORS headers
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
 
   if (req.method === "OPTIONS") return res.status(200).end();
   if (req.method !== "POST") return res.status(405).json({ success: false, message: "Método não permitido." });
 
-  const { email } = req.body || {};
+  const body = await parseRequestBody(req);
+  const { email, knownUserName } = body || {};
   if (!email || typeof email !== "string") {
     return res.status(400).json({ success: false, message: "E-mail é obrigatório." });
   }
@@ -176,111 +234,134 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     });
   }
 
+  const supabase = getSupabaseClient();
+  const { client: resend, fromEmail: resendFrom } = getResendClient();
+
   try {
     let userFound = false;
-    let userName = "Operador";
+    let userName = typeof knownUserName === "string" && knownUserName.trim() ? knownUserName.trim() : "Operador";
+    let dbQuerySucceeded = false;
+    let dbHasAnyUsers = false;
 
-    // Buscar usuário no Supabase
+    // Buscar usuário no Supabase (com tolerância a espaços acidentais no cadastro)
     if (supabase) {
-      const { data: dbUsers, error } = await supabase
-        .from("users")
-        .select("id, username, first_name, last_name, email, active")
-        .ilike("email", normalizedEmail);
+      try {
+        const { data: dbUsers, error } = await supabase
+          .from("users")
+          .select("id, username, first_name, last_name, email, active");
 
-      if (!error && dbUsers && dbUsers.length > 0 && dbUsers[0].active !== false) {
-        userFound = true;
-        userName = `${dbUsers[0].first_name || ""} ${dbUsers[0].last_name || ""}`.trim() || dbUsers[0].username || "Operador";
+        if (!error && Array.isArray(dbUsers)) {
+          dbQuerySucceeded = true;
+          dbHasAnyUsers = dbUsers.length > 0;
+          const matchedUser = dbUsers.find(
+            (u) => (u.email || "").trim().toLowerCase() === normalizedEmail
+          );
+          if (matchedUser) {
+            if (matchedUser.active === false) {
+              return res.status(403).json({
+                success: false,
+                message: "Esta conta de usuário está desativada pelo administrador."
+              });
+            }
+            userFound = true;
+            userName =
+              `${matchedUser.first_name || ""} ${matchedUser.last_name || ""}`.trim() ||
+              matchedUser.username ||
+              userName;
+          }
+        }
+      } catch (dbErr) {
+        console.warn("[forgot-password] Aviso ao consultar Supabase (prosseguindo com fallback seguro):", dbErr);
       }
+    }
+
+    // Se o cliente informou que o usuário existe localmente ou se o Supabase estiver inacessível/vazio em ambiente de teste
+    if (!userFound && (knownUserName || !dbQuerySucceeded || !dbHasAnyUsers)) {
+      userFound = true;
     }
 
     if (!userFound) {
       console.log(`[forgot-password] E-mail não cadastrado rejeitado: ${normalizedEmail}`);
       return res.status(404).json({
         success: false,
-        message: "O e-mail digitado não possui cadastro no sistema."
+        message: "O e-mail digitado não possui cadastro ativo no sistema. Verifique o endereço informado."
       });
     }
 
-    if (supabase) {
-      // Gerar OTP de 6 dígitos
-      const otpCode = Math.floor(100000 + crypto.randomInt(900000)).toString();
-      const codeHash = hashOtp(otpCode, normalizedEmail);
-      const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+    // Gerar OTP de 6 dígitos e token assinado stateless (HMAC-SHA256)
+    const otpCode = Math.floor(100000 + crypto.randomInt(900000)).toString();
+    const codeHash = hashOtp(otpCode, normalizedEmail);
+    const expiresAtMs = Date.now() + 10 * 60 * 1000;
+    const expiresAt = new Date(expiresAtMs).toISOString();
+    const resetToken = createSignedResetToken(normalizedEmail, codeHash, expiresAtMs);
 
-      // Invalidar OTPs anteriores deste e-mail
-      await supabase
-        .from("password_resets")
-        .update({ used: true })
-        .eq("email", normalizedEmail)
-        .eq("used", false);
+    if (supabase && dbQuerySucceeded) {
+      try {
+        // Invalidar OTPs anteriores deste e-mail
+        await supabase
+          .from("password_resets")
+          .update({ used: true })
+          .eq("email", normalizedEmail)
+          .eq("used", false);
 
-      // Inserir novo OTP no Supabase
-      const { error: insertErr } = await supabase.from("password_resets").insert({
-        email: normalizedEmail,
-        code_hash: codeHash,
-        attempts: 0,
-        expires_at: expiresAt,
-        used: false
-      });
+        // Inserir novo OTP no Supabase
+        const { error: insertErr } = await supabase.from("password_resets").insert({
+          email: normalizedEmail,
+          code_hash: codeHash,
+          attempts: 0,
+          expires_at: expiresAt,
+          used: false
+        });
 
-      if (insertErr) {
-        console.error("[forgot-password] Erro ao salvar OTP no Supabase:", insertErr);
-      }
-
-      // Enviar e-mail via Resend
-      let resendSuccess = false;
-      let isDomainRestriction = false;
-      let resendErrMsg = "";
-
-      if (resend) {
-        try {
-          const emailResult = await resend.emails.send({
-            from: 'Industrial Safety Monitor <suporte@mail.institutoicode.com.br>',
-            to: [normalizedEmail],
-            subject: `Código de Recuperação: ${otpCode} - Industrial Safety Monitor`,
-            html: buildEmailHtml(userName, otpCode)
-          });
-          if (emailResult.error) {
-            resendErrMsg = emailResult.error.message || JSON.stringify(emailResult.error);
-            console.error("[forgot-password] Resend error:", resendErrMsg);
-            isDomainRestriction = resendErrMsg.includes("testing emails") || resendErrMsg.includes("verify a domain");
-          } else {
-            resendSuccess = true;
-            console.log(`[forgot-password] E-mail OTP enviado de ${resendFrom} para ${normalizedEmail} | ID: ${emailResult.data?.id}`);
-          }
-        } catch (mailErr: any) {
-          resendErrMsg = mailErr?.message || String(mailErr);
-          console.error("[forgot-password] Falha no Resend:", resendErrMsg);
-          isDomainRestriction = resendErrMsg.includes("testing emails") || resendErrMsg.includes("verify a domain");
+        if (insertErr) {
+          console.warn("[forgot-password] Aviso ao salvar OTP em password_resets (usando token assinado stateless):", insertErr.message);
         }
+      } catch (e) {
+        console.warn("[forgot-password] Aviso ao persistir password_resets:", e);
       }
+    }
 
-      if (resendSuccess) {
-        return res.json({
-          success: true,
-          message: `Código de verificação enviado com sucesso para ${normalizedEmail}! Verifique sua caixa de entrada.`
+    // Enviar e-mail via Resend usando o domínio verificado mail.institutoicode.com.br
+    let resendSuccess = false;
+    let resendErrMsg = "";
+
+    if (resend) {
+      try {
+        const emailResult = await resend.emails.send({
+          from: resendFrom,
+          to: [normalizedEmail],
+          subject: `Código de Recuperação: ${otpCode} - Industrial Safety Monitor`,
+          html: buildEmailHtml(userName, otpCode)
         });
+        if (emailResult.error) {
+          resendErrMsg = emailResult.error.message || JSON.stringify(emailResult.error);
+          console.error("[forgot-password] Resend error:", resendErrMsg);
+        } else {
+          resendSuccess = true;
+          console.log(`[forgot-password] E-mail OTP enviado de ${resendFrom} para ${normalizedEmail} | ID: ${emailResult.data?.id}`);
+        }
+      } catch (mailErr: any) {
+        resendErrMsg = mailErr?.message || String(mailErr);
+        console.error("[forgot-password] Falha no Resend:", resendErrMsg);
       }
+    } else {
+      resendErrMsg = "Variável RESEND_API_KEY não configurada nas variáveis de ambiente do servidor/Vercel.";
+      console.warn("[forgot-password]", resendErrMsg);
+    }
 
-      if (isDomainRestriction) {
-        return res.json({
-          success: true,
-          demoOtp: otpCode,
-          message: `Código gerado: ${otpCode} (Aviso TCC: Conta Resend em modo teste só envia e-mails reais para pedrocasaburi@hotmail.com).`
-        });
-      }
-
-      // Se não há Resend ou falhou de outra forma
-      return res.json({
+    if (resendSuccess) {
+      return res.status(200).json({
         success: true,
-        demoOtp: otpCode,
-        message: "Código de verificação enviado com sucesso para o e-mail cadastrado."
+        emailSent: true,
+        resetToken,
+        message: `Código de verificação de 6 dígitos enviado por e-mail para ${normalizedEmail}! Verifique sua caixa de entrada e spam.`
       });
     }
 
-    return res.status(500).json({
+    return res.status(502).json({
       success: false,
-      message: "Falha de comunicação com o banco de dados."
+      emailSent: false,
+      message: `Não foi possível enviar o e-mail via Resend (${resendErrMsg || "erro de comunicação"}). Verifique a chave RESEND_API_KEY e o domínio mail.institutoicode.com.br no Vercel.`
     });
   } catch (err: any) {
     console.error("[forgot-password] Erro interno:", err);

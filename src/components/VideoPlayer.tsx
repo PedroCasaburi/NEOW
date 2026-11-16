@@ -101,10 +101,10 @@ export default function VideoPlayer({ employee }: VideoPlayerProps) {
           </div>
           <div>
             <h2 className="text-sm font-bold text-zinc-100">
-              {employee ? `HELMET CAM: ${employee.name}` : "SELECT EMPLOYEE"}
+              {employee ? `TELEMETRIA VISUAL: ${employee.name} (${employee.assignedHelmetId || "ESP32"})` : "SELECIONE UM OPERADOR / ESP32"}
             </h2>
             <p className="text-[10px] text-zinc-500 uppercase tracking-widest font-bold">
-              {isLive ? "LIVE STREAMING" : "NO SIGNAL"}
+              {isLive ? "TRANSMISSÃO ATIVA (1:1)" : "SEM SINAL NO MOMENTO"}
             </p>
           </div>
         </div>
@@ -132,26 +132,26 @@ export default function VideoPlayer({ employee }: VideoPlayerProps) {
         ) : (
           <div className="absolute inset-0 flex flex-col items-center justify-center text-zinc-700">
             <Radio className="w-16 h-16 mb-4 animate-pulse" />
-            <p className="text-sm font-bold tracking-widest uppercase">Waiting for connection...</p>
+            <p className="text-sm font-bold tracking-widest uppercase">Aguardando transmissão do ESP32...</p>
           </div>
         )}
 
         {employee?.status === "EMERGENCY" && (
           <div className="absolute top-4 right-4 bg-red-600 text-white px-3 py-1 rounded-full text-xs font-bold flex items-center gap-2 animate-bounce shadow-xl">
             <AlertCircle className="w-4 h-4" />
-            EMERGENCY
+            EMERGÊNCIA
           </div>
         )}
 
         <div className="absolute bottom-6 left-6 right-6 flex justify-between items-end opacity-0 group-hover:opacity-100 transition-opacity duration-300">
            <div className="bg-black/60 backdrop-blur-md p-3 rounded-xl border border-white/10 text-[10px] font-mono text-white/80">
-              <div>DEVICE_ID: {employee?.id || "N/A"}</div>
-              <div>SIGNAL_STRENGTH: 98%</div>
-              <div>ENCRYPTION: AES-256</div>
+              <div>OPERADOR (1:1): {employee?.id || "N/D"}</div>
+              <div>CAPACETE (1:1): {employee?.assignedHelmetId || employee?.telemetry?.helmetId || "N/D"}</div>
+              <div>MAC / IP ESP32: {employee?.telemetry?.macAddress || employee?.telemetry?.ip || "N/D"}</div>
            </div>
            <div className="flex gap-2">
               <div className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />
-              <span className="text-[10px] font-bold text-white uppercase tracking-widest">Live Feed</span>
+              <span className="text-[10px] font-bold text-white uppercase tracking-widest">Tempo Real</span>
            </div>
         </div>
       </div>

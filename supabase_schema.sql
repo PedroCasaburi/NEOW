@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS users (
 );
 
 -- 3. TABELA DE CAPACETES INTELIGENTES (DISPOSITIVOS IOT / ESP32)
+-- Relação Estrita 1:1 com employees (assigned_employee_id é UNIQUE)
 CREATE TABLE IF NOT EXISTS helmets (
     id TEXT PRIMARY KEY,
     serial_number TEXT UNIQUE NOT NULL,
@@ -46,12 +47,13 @@ CREATE TABLE IF NOT EXISTS helmets (
     status TEXT DEFAULT 'AVAILABLE' CHECK (status IN ('AVAILABLE', 'IN_USE', 'MAINTENANCE', 'INACTIVE')),
     last_calibration TIMESTAMPTZ,
     next_inspection TIMESTAMPTZ,
-    assigned_employee_id TEXT,
+    assigned_employee_id TEXT UNIQUE,
     company_id TEXT REFERENCES companies(id) ON DELETE SET NULL,
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
 -- 4. TABELA DE FUNCIONÁRIOS / OPERADORES DE CAMPO
+-- Relação Estrita 1:1 com helmets (assigned_helmet_id é UNIQUE)
 CREATE TABLE IF NOT EXISTS employees (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -66,7 +68,7 @@ CREATE TABLE IF NOT EXISTS employees (
     lng DOUBLE PRECISION DEFAULT -46.6333,
     last_seen BIGINT DEFAULT 0,
     battery INTEGER DEFAULT 100,
-    assigned_helmet_id TEXT REFERENCES helmets(id) ON DELETE SET NULL,
+    assigned_helmet_id TEXT UNIQUE REFERENCES helmets(id) ON DELETE SET NULL,
     company_id TEXT REFERENCES companies(id) ON DELETE SET NULL,
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
@@ -177,6 +179,137 @@ CREATE TRIGGER users_security_token_bump
 BEFORE UPDATE ON users
 FOR EACH ROW
 EXECUTE FUNCTION trg_users_security_token_bump();
+
+-- ============================================================
+-- INTEGRIDADE ESTRITA 1:1 ENTRE FUNCIONÁRIOS (EMPLOYEES) E CAPACETES (HELMETS)
+-- Garante que 1 Funcionário tenha no máximo 1 Capacete e 1 Capacete pertença a no máximo 1 Funcionário
+-- ============================================================
+
+-- Higieniza eventuais duplicidades legadas antes de aplicar os índices UNIQUE 1:1
+WITH ranked_helmets AS (
+    SELECT id, assigned_employee_id,
+           ROW_NUMBER() OVER (PARTITION BY assigned_employee_id ORDER BY id) AS rn
+    FROM helmets
+    WHERE assigned_employee_id IS NOT NULL
+)
+UPDATE helmets
+SET assigned_employee_id = NULL, status = 'AVAILABLE'
+WHERE id IN (SELECT id FROM ranked_helmets WHERE rn > 1);
+
+WITH ranked_employees AS (
+    SELECT id, assigned_helmet_id,
+           ROW_NUMBER() OVER (PARTITION BY assigned_helmet_id ORDER BY id) AS rn
+    FROM employees
+    WHERE assigned_helmet_id IS NOT NULL
+)
+UPDATE employees
+SET assigned_helmet_id = NULL
+WHERE id IN (SELECT id FROM ranked_employees WHERE rn > 1);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_helmets_unique_employee_1to1
+    ON helmets (assigned_employee_id)
+    WHERE assigned_employee_id IS NOT NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_employees_unique_helmet_1to1
+    ON employees (assigned_helmet_id)
+    WHERE assigned_helmet_id IS NOT NULL;
+
+-- Trigger 1: Ao inserir/atualizar um Capacete (helmets), sincroniza 1:1 com Funcionário (employees)
+CREATE OR REPLACE FUNCTION fn_sync_helmet_to_employee_1to1()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF pg_trigger_depth() > 1 THEN
+        RETURN NEW;
+    END IF;
+
+    IF NEW.assigned_employee_id IS NOT NULL AND btrim(NEW.assigned_employee_id) <> '' THEN
+        NEW.status := 'IN_USE';
+
+        -- Desvincula qualquer outro capacete que estivesse vinculado a este mesmo funcionário
+        UPDATE helmets
+        SET assigned_employee_id = NULL,
+            status = CASE WHEN status = 'IN_USE' THEN 'AVAILABLE' ELSE status END
+        WHERE assigned_employee_id = NEW.assigned_employee_id
+          AND id <> NEW.id;
+
+        -- Desvincula qualquer outro funcionário que apontasse para este capacete
+        UPDATE employees
+        SET assigned_helmet_id = NULL
+        WHERE assigned_helmet_id = NEW.id
+          AND id <> NEW.assigned_employee_id;
+
+        -- Vincula o funcionário correspondente a este capacete
+        UPDATE employees
+        SET assigned_helmet_id = NEW.id
+        WHERE id = NEW.assigned_employee_id;
+    ELSE
+        NEW.assigned_employee_id := NULL;
+        IF NEW.status = 'IN_USE' THEN
+            NEW.status := 'AVAILABLE';
+        END IF;
+
+        -- Se o capacete ficou sem funcionário, remove o vínculo na tabela employees
+        UPDATE employees
+        SET assigned_helmet_id = NULL
+        WHERE assigned_helmet_id = NEW.id;
+    END IF;
+
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_sync_helmet_to_employee_1to1 ON helmets;
+CREATE TRIGGER trg_sync_helmet_to_employee_1to1
+BEFORE INSERT OR UPDATE ON helmets
+FOR EACH ROW
+EXECUTE FUNCTION fn_sync_helmet_to_employee_1to1();
+
+-- Trigger 2: Ao inserir/atualizar um Funcionário (employees), sincroniza 1:1 com Capacete (helmets)
+CREATE OR REPLACE FUNCTION fn_sync_employee_to_helmet_1to1()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF pg_trigger_depth() > 1 THEN
+        RETURN NEW;
+    END IF;
+
+    IF NEW.assigned_helmet_id IS NOT NULL AND btrim(NEW.assigned_helmet_id) <> '' THEN
+        -- Desvincula qualquer outro funcionário que estivesse usando este mesmo capacete
+        UPDATE employees
+        SET assigned_helmet_id = NULL
+        WHERE assigned_helmet_id = NEW.assigned_helmet_id
+          AND id <> NEW.id;
+
+        -- Libera qualquer capacete antigo que estivesse vinculado a este funcionário
+        UPDATE helmets
+        SET assigned_employee_id = NULL,
+            status = CASE WHEN status = 'IN_USE' THEN 'AVAILABLE' ELSE status END
+        WHERE assigned_employee_id = NEW.id
+          AND id <> NEW.assigned_helmet_id;
+
+        -- Atualiza o capacete escolhido para apontar exclusivamente para este funcionário
+        UPDATE helmets
+        SET assigned_employee_id = NEW.id,
+            status = 'IN_USE'
+        WHERE id = NEW.assigned_helmet_id;
+    ELSE
+        NEW.assigned_helmet_id := NULL;
+
+        -- Se o funcionário ficou sem capacete, libera o capacete que apontava para ele
+        UPDATE helmets
+        SET assigned_employee_id = NULL,
+            status = CASE WHEN status = 'IN_USE' THEN 'AVAILABLE' ELSE status END
+        WHERE assigned_employee_id = NEW.id;
+    END IF;
+
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_sync_employee_to_helmet_1to1 ON employees;
+CREATE TRIGGER trg_sync_employee_to_helmet_1to1
+BEFORE INSERT OR UPDATE ON employees
+FOR EACH ROW
+EXECUTE FUNCTION fn_sync_employee_to_helmet_1to1();
 
 -- 8. TABELA DE AUDITORIA DE CIBERSEGURANÇA E CONFORMIDADE (LGPD)
 CREATE TABLE IF NOT EXISTS security_audit_logs (

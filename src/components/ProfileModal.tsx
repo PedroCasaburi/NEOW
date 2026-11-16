@@ -234,7 +234,7 @@ export default function ProfileModal({ isOpen, onClose, user, onUpdateUser }: Pr
                     <FileText className="w-5 h-5 text-yellow-500 mt-0.5" />
                     <div>
                       <span className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">CPF Registrado</span>
-                      <p className="text-sm font-semibold text-zinc-100 font-mono">{user.cpf || "000.000.000-00"}</p>
+                      <p className="text-sm font-semibold text-zinc-100 font-mono">{user.cpf || "Não informado"}</p>
                     </div>
                   </div>
 
@@ -242,7 +242,7 @@ export default function ProfileModal({ isOpen, onClose, user, onUpdateUser }: Pr
                     <Briefcase className="w-5 h-5 text-yellow-500 mt-0.5" />
                     <div>
                       <span className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Cargo / Posição</span>
-                      <p className="text-sm font-semibold text-zinc-100">{user.position || "Administrador de Monitoramento"}</p>
+                      <p className="text-sm font-semibold text-zinc-100">{user.position || "Não informado"}</p>
                     </div>
                   </div>
 
@@ -250,7 +250,7 @@ export default function ProfileModal({ isOpen, onClose, user, onUpdateUser }: Pr
                     <Building className="w-5 h-5 text-yellow-500 mt-0.5" />
                     <div>
                       <span className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Departamento</span>
-                      <p className="text-sm font-semibold text-zinc-100">{user.department || "Centro de Operações (COI)"}</p>
+                      <p className="text-sm font-semibold text-zinc-100">{user.department || "Não informado"}</p>
                     </div>
                   </div>
 
@@ -258,7 +258,7 @@ export default function ProfileModal({ isOpen, onClose, user, onUpdateUser }: Pr
                     <Mail className="w-5 h-5 text-yellow-500 mt-0.5" />
                     <div>
                       <span className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">E-mail</span>
-                      <p className="text-sm font-semibold text-zinc-100 truncate">{user.email || "admin@safetymonitor.com"}</p>
+                      <p className="text-sm font-semibold text-zinc-100 truncate">{user.email || "Não informado"}</p>
                     </div>
                   </div>
 
@@ -266,7 +266,7 @@ export default function ProfileModal({ isOpen, onClose, user, onUpdateUser }: Pr
                     <Phone className="w-5 h-5 text-yellow-500 mt-0.5" />
                     <div>
                       <span className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Telefone de Contato</span>
-                      <p className="text-sm font-semibold text-zinc-100">{user.phone || "(11) 98765-4321"}</p>
+                      <p className="text-sm font-semibold text-zinc-100">{user.phone || "Não informado"}</p>
                     </div>
                   </div>
                 </div>

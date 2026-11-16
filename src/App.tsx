@@ -337,60 +337,104 @@ export default function App() {
     };
   }, [username, userRole, reloadEmployeesAndHelmets, forceLogoutWithReason]);
 
-  // Função inteligente para aplicar pacote de telemetria de um ou múltiplos ESP32 ao operador e capacete correspondentes
+  // Função inteligente para aplicar pacote de telemetria de 1, 2 ou +N ESP32 simultâneos
+  // Garantindo correlação fiel 1:1 (Funcionário <-> Capacete) e NUNCA sobrescrevendo um ESP32 ativo com outro
   const applyIncomingEspDevices = useCallback((rawDevices: any[]) => {
     if (!rawDevices || rawDevices.length === 0) return;
 
     setEmployees((prevEmployees) => {
       const updatedList = [...prevEmployees];
+      const now = Date.now();
+      const assignedIndicesInBatch = new Set<number>();
 
-      for (const dados of rawDevices) {
-        if (!dados || (dados.aceleracaoG === undefined && !dados.wifi && !dados.ip)) continue;
+      const isBoundToAnotherActiveEsp = (
+        emp: Employee,
+        deviceKey: string,
+        payloadMac: string,
+        payloadIp: string
+      ): boolean => {
+        const isRecentlyOnline = emp.status !== "OFFLINE" && emp.lastSeen > 0 && now - emp.lastSeen < 30000;
+        if (!isRecentlyOnline || !emp.telemetry) return false;
+        const existingMac = (emp.telemetry.macAddress || "").trim().toUpperCase();
+        const existingIp = (emp.telemetry.ip || "").trim();
+        const existingDevKey = (emp.telemetry.deviceId || "").trim().toUpperCase();
+
+        if (payloadMac && existingMac && existingMac !== payloadMac) return true;
+        if (!payloadMac && payloadIp && existingIp && existingIp !== payloadIp) return true;
+        if (deviceKey && existingDevKey && existingDevKey !== deviceKey) return true;
+        return false;
+      };
+
+      for (let devIdx = 0; devIdx < rawDevices.length; devIdx++) {
+        const dados = rawDevices[devIdx];
+        if (!dados || (dados.aceleracaoG === undefined && !dados.wifi && !dados.ip && !dados.macAddress)) continue;
 
         const payloadEmpId = (dados.employeeId || dados.operatorId || "").trim();
-        const payloadHelmetId = (dados.helmetId || dados.capaceteId || "").trim();
-        const payloadSerial = (dados.serialNumber || dados.helmetSerial || "").trim();
+        const rawHelmetId = (dados.helmetId || dados.capaceteId || "").trim();
+        const rawSerial = (dados.serialNumber || dados.helmetSerial || "").trim();
         const payloadMac = (dados.macAddress || dados.mac || "").trim().toUpperCase();
         const payloadIp = (dados.ip || "").trim();
 
-        // 1. Localiza capacete correspondente no cadastro de capacetes
-        const matchedHelmet = helmets.find(
-          (h) =>
-            (payloadHelmetId && h.id.toLowerCase() === payloadHelmetId.toLowerCase()) ||
-            (payloadSerial && h.serialNumber.toLowerCase() === payloadSerial.toLowerCase()) ||
-            (payloadMac && (h.macAddress || "").toUpperCase() === payloadMac)
+        // Ignora IDs genéricos de firmware antigo se o MAC real estiver presente para evitar colisão entre +2 ESP32
+        const payloadHelmetId = rawHelmetId === "HELM-001" && payloadMac ? "" : rawHelmetId;
+        const payloadSerial = rawSerial === "CAP-2026-ESP01" && payloadMac ? "" : rawSerial;
+
+        const deviceKey = (
+          payloadMac ||
+          payloadIp ||
+          (dados.deviceKey ? String(dados.deviceKey).trim() : "") ||
+          payloadHelmetId ||
+          payloadEmpId ||
+          `ESP-NODE-${devIdx + 1}`
+        ).toUpperCase();
+
+        const shortHwTag = (payloadMac ? payloadMac.replace(/:/g, "").slice(-6) : payloadIp.split(".").pop() || `${devIdx + 1}`).toUpperCase();
+
+        // 1. Verifica se algum operador já está vinculado ativamente a ESTE EXATO dispositivo físico (MAC / deviceKey / IP)
+        let targetIdx = updatedList.findIndex(
+          (e, idx) =>
+            !assignedIndicesInBatch.has(idx) &&
+            ((payloadMac && (e.telemetry?.macAddress || "").toUpperCase() === payloadMac) ||
+              (deviceKey && (e.telemetry?.deviceId || "").toUpperCase() === deviceKey) ||
+              (!payloadMac && payloadIp && e.telemetry?.ip === payloadIp))
         );
 
-        // 2. Localiza operador correspondente na lista
-        let targetIdx = -1;
-        if (payloadEmpId) {
-          targetIdx = updatedList.findIndex((e) => e.id.toLowerCase() === payloadEmpId.toLowerCase());
-        }
+        // 2. Localiza capacete 1:1 correspondente no cadastro real do banco
+        const matchedHelmet = helmets.find((h) => {
+          if (payloadMac && (h.macAddress || "").trim().toUpperCase() === payloadMac) return true;
+          if (payloadHelmetId && h.id.toLowerCase() === payloadHelmetId.toLowerCase()) return true;
+          if (payloadSerial && h.serialNumber.toLowerCase() === payloadSerial.toLowerCase()) return true;
+          return false;
+        });
+
+        // 3. Se encontrou capacete cadastrado, busca seu funcionário 1:1 (desde que não esteja ocupado por outro ESP32 físico diferente)
         if (targetIdx === -1 && matchedHelmet) {
-          targetIdx = updatedList.findIndex(
-            (e) =>
-              e.assignedHelmetId === matchedHelmet.id ||
-              e.id === matchedHelmet.assignedEmployeeId
+          const candidateIdx = updatedList.findIndex(
+            (e, idx) =>
+              !assignedIndicesInBatch.has(idx) &&
+              (e.assignedHelmetId === matchedHelmet.id || e.id === matchedHelmet.assignedEmployeeId) &&
+              !isBoundToAnotherActiveEsp(e, deviceKey, payloadMac, payloadIp)
           );
-        }
-        if (targetIdx === -1 && payloadHelmetId) {
-          targetIdx = updatedList.findIndex(
-            (e) => (e.assignedHelmetId || "").toLowerCase() === payloadHelmetId.toLowerCase()
-          );
-        }
-        if (targetIdx === -1 && payloadMac) {
-          targetIdx = updatedList.findIndex(
-            (e) => (e.telemetry?.macAddress || "").toUpperCase() === payloadMac
-          );
-        }
-        if (targetIdx === -1 && payloadIp) {
-          targetIdx = updatedList.findIndex((e) => e.telemetry?.ip === payloadIp);
+          if (candidateIdx !== -1) targetIdx = candidateIdx;
         }
 
-        // Se não tinha vínculo prévio de IP/MAC, vincula ao primeiro operador que ainda não possui outro IP ativo diferente
+        // 4. Se o pacote informou employeeId explícito e livre
+        if (targetIdx === -1 && payloadEmpId) {
+          const candidateIdx = updatedList.findIndex(
+            (e, idx) =>
+              !assignedIndicesInBatch.has(idx) &&
+              e.id.toLowerCase() === payloadEmpId.toLowerCase() &&
+              !isBoundToAnotherActiveEsp(e, deviceKey, payloadMac, payloadIp)
+          );
+          if (candidateIdx !== -1) targetIdx = candidateIdx;
+        }
+
+        // 5. Se ainda não encontrou, vincula ao primeiro funcionário real disponível (que não esteja ocupado por outro ESP32 ativo)
         if (targetIdx === -1 && updatedList.length > 0) {
           targetIdx = updatedList.findIndex(
-            (e) => !e.telemetry?.ip || e.telemetry.ip === payloadIp || e.status === "OFFLINE"
+            (e, idx) =>
+              !assignedIndicesInBatch.has(idx) &&
+              !isBoundToAnotherActiveEsp(e, deviceKey, payloadMac, payloadIp)
           );
         }
 
@@ -406,19 +450,25 @@ export default function App() {
           !isNaN(lngVal) &&
           (latVal !== 0 || lngVal !== 0);
 
+        const targetEmp = targetIdx !== -1 ? updatedList[targetIdx] : undefined;
+        const targetEmpHelmet = targetEmp
+          ? helmets.find((h) => h.id === targetEmp.assignedHelmetId || h.assignedEmployeeId === targetEmp.id)
+          : undefined;
+        const effectiveHelmet = matchedHelmet || targetEmpHelmet;
+
         const resolvedHelmetId =
-          matchedHelmet?.id ||
+          effectiveHelmet?.id ||
+          targetEmp?.assignedHelmetId ||
           payloadHelmetId ||
-          (targetIdx !== -1 ? updatedList[targetIdx].assignedHelmetId : undefined) ||
-          `ESP-${(payloadMac || payloadIp || "NODE").slice(-5).replace(/[^a-zA-Z0-9]/g, "")}`;
+          `ESP-${shortHwTag}`;
 
         const resolvedHelmetSerial =
-          matchedHelmet?.serialNumber ||
+          effectiveHelmet?.serialNumber ||
+          targetEmp?.assignedHelmetSerial ||
           payloadSerial ||
-          (targetIdx !== -1 ? updatedList[targetIdx].assignedHelmetSerial : undefined) ||
-          resolvedHelmetId;
+          `CAP-ESP-${shortHwTag}`;
 
-        const resolvedMac = payloadMac || matchedHelmet?.macAddress || "";
+        const resolvedMac = payloadMac || effectiveHelmet?.macAddress || targetEmp?.telemetry?.macAddress || "";
 
         const builtTelemetry = {
           aceleracao: Number(dados.aceleracao) || 0,
@@ -433,11 +483,11 @@ export default function App() {
           vibracao: dados.vibracao === true || dados.vibracao === "true",
           som: dados.som === true || dados.som === "true",
           wifi: dados.wifi || "CONECTADO",
-          ip: payloadIp,
+          ip: payloadIp || targetEmp?.telemetry?.ip || "",
           macAddress: resolvedMac,
           helmetId: resolvedHelmetId,
           helmetSerial: resolvedHelmetSerial,
-          deviceId: dados.deviceId || resolvedHelmetId,
+          deviceId: deviceKey,
           satelites: Number(dados.satelites) || 0,
           altitude: Number(dados.altitude) || 0,
           hdop: Number(dados.hdop) || 0,
@@ -446,36 +496,40 @@ export default function App() {
         };
 
         if (targetIdx !== -1) {
+          assignedIndicesInBatch.add(targetIdx);
           const emp = updatedList[targetIdx];
           updatedList[targetIdx] = {
             ...emp,
-            assignedHelmetId: emp.assignedHelmetId || matchedHelmet?.id || resolvedHelmetId,
-            assignedHelmetSerial: emp.assignedHelmetSerial || matchedHelmet?.serialNumber || resolvedHelmetSerial,
+            assignedHelmetId: emp.assignedHelmetId || effectiveHelmet?.id || resolvedHelmetId,
+            assignedHelmetSerial: emp.assignedHelmetSerial || effectiveHelmet?.serialNumber || resolvedHelmetSerial,
             status: isImpact ? "EMERGENCY" : emp.status === "EMERGENCY" ? "EMERGENCY" : "ONLINE",
             lat: hasValidGps ? latVal : emp.lat,
             lng: hasValidGps ? lngVal : emp.lng,
-            lastSeen: Date.now(),
+            lastSeen: now,
             telemetry: {
               ...emp.telemetry,
               ...builtTelemetry
             }
           };
         } else {
-          // Caso um segundo/terceiro ESP32 envie dados e todos os operadores cadastrados já estejam ocupados com outros IPs/MACs
+          // Quando +2 ou mais ESP32 enviam sinal ao mesmo tempo e todos os operadores cadastrados já estão ocupados,
+          // cria uma caixa/slot dedicado exclusivo para este ESP32 em tempo real
           const dynamicId =
             payloadEmpId ||
-            matchedHelmet?.assignedEmployeeId ||
-            `ESP-${updatedList.length + 1}`;
+            effectiveHelmet?.assignedEmployeeId ||
+            `ESP-${shortHwTag}`;
+          const newIdx = updatedList.length;
+          assignedIndicesInBatch.add(newIdx);
           updatedList.push({
             id: dynamicId,
-            name: dados.employeeName || `Operador IoT (${resolvedHelmetId})`,
-            roleFunction: "Operador Monitorado (Auto-Descoberta ESP32)",
+            name: dados.employeeName || effectiveHelmet?.assignedEmployeeName || `Operador ESP32 #${newIdx + 1} (${resolvedHelmetSerial})`,
+            roleFunction: "Operador Monitorado em Tempo Real (ESP32)",
             department: "Telemetria em Campo",
             status: isImpact ? "EMERGENCY" : "ONLINE",
-            lat: hasValidGps ? latVal : userLocation?.[0] ?? -23.5505,
-            lng: hasValidGps ? lngVal : userLocation?.[1] ?? -46.6333,
-            lastSeen: Date.now(),
-            battery: matchedHelmet?.battery ?? 100,
+            lat: hasValidGps ? latVal : userLocation?.[0] ?? 0,
+            lng: hasValidGps ? lngVal : userLocation?.[1] ?? 0,
+            lastSeen: now,
+            battery: effectiveHelmet?.battery ?? 100,
             assignedHelmetId: resolvedHelmetId,
             assignedHelmetSerial: resolvedHelmetSerial,
             telemetry: builtTelemetry

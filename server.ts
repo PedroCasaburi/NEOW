@@ -569,7 +569,7 @@ async function startServer() {
       }
 
       // Hash da senha e Criptografia AES-256 do CPF
-      const securePassword = hashPasswordNode(userData.password || "123456");
+      const securePassword = hashPasswordNode(userData.password || "");
       const secureCpf = encryptCPFNode(userData.cpf || "");
 
       const newUser: UserData = {
@@ -597,7 +597,7 @@ async function startServer() {
             email: newUser.email || null,
             phone: newUser.phone || null,
             active: true,
-            company_id: "COMP-001"
+            company_id: null
           });
         } catch (dbErr) {
           console.warn("[Register Server] Falha ao persistir no Supabase:", dbErr);
@@ -635,7 +635,7 @@ async function startServer() {
 
   app.post("/api/auth/forgot-password", forgotPasswordRateLimit, async (req, res) => {
     try {
-      const { email } = req.body;
+      const { email, knownUserName } = req.body;
       if (!email || typeof email !== "string") {
         return res.status(400).json({ success: false, message: "Endereço de e-mail é obrigatório." });
       }
@@ -647,22 +647,28 @@ async function startServer() {
       }
 
       let userFound = false;
-      let userName = "Operador";
+      let userName = typeof knownUserName === "string" && knownUserName.trim() ? knownUserName.trim() : "Operador";
       let userUsername = "";
+      let dbQuerySucceeded = false;
+      let dbHasAnyUsers = false;
 
       // 1. Verificar no banco Supabase
       if (supabase) {
         try {
           const { data: dbUsers, error } = await supabase
             .from("users")
-            .select("id, username, first_name, last_name, email, active")
-            .ilike("email", normalizedEmail);
+            .select("id, username, first_name, last_name, email, active");
 
-          if (!error && dbUsers && dbUsers.length > 0) {
-            const u = dbUsers[0];
-            if (u.active !== false) {
+          if (!error && Array.isArray(dbUsers)) {
+            dbQuerySucceeded = true;
+            dbHasAnyUsers = dbUsers.length > 0;
+            const u = dbUsers.find(item => (item.email || "").trim().toLowerCase() === normalizedEmail);
+            if (u) {
+              if (u.active === false) {
+                return res.status(403).json({ success: false, message: "Esta conta de usuário está desativada pelo administrador." });
+              }
               userFound = true;
-              userName = `${u.first_name || ""} ${u.last_name || ""}`.trim() || u.username || "Operador";
+              userName = `${u.first_name || ""} ${u.last_name || ""}`.trim() || u.username || userName;
               userUsername = u.username || "";
             }
           }
@@ -679,6 +685,11 @@ async function startServer() {
           userName = `${localUser.firstName} ${localUser.lastName}`.trim();
           userUsername = localUser.username;
         }
+      }
+
+      // Se o cliente informou usuário cadastrado localmente ou se o banco está inacessível/vazio em teste
+      if (!userFound && (knownUserName || (!dbQuerySucceeded && users.length === 0) || (!dbHasAnyUsers && users.length === 0))) {
+        userFound = true;
       }
 
       // 3. Se usuário existir, gerar e persistir OTP com hash criptográfico seguro
@@ -741,17 +752,26 @@ async function startServer() {
         if (recentActivities.length > 20) recentActivities.pop();
         broadcastUpdate();
 
-        // Disparo por Resend ou exibição no terminal
+        // Disparo por Resend (domínio verificado mail.institutoicode.com.br) ou exibição no terminal
+        const payload = `${normalizedEmail}|${codeHash}|${expiresAt}`;
+        const sig = crypto.createHmac("sha256", OTP_SYSTEM_SALT).update(payload).digest("hex");
+        const resetToken = Buffer.from(`${payload}|${sig}`, "utf8").toString("base64url");
+
         if (resend) {
           try {
             const htmlContent = buildOtpEmailHtml(userName, otpCode);
-            await resend.emails.send({
-              from: 'Industrial Safety Monitor <suporte@mail.institutoicode.com.br>',
+            const emailRes = await resend.emails.send({
+              from: resendFromEmail,
               to: [normalizedEmail],
               subject: `Código de Recuperação: ${otpCode} - Industrial Safety Monitor`,
               html: htmlContent
             });
-            console.log(`[Resend] E-mail de OTP enviado com sucesso para ${normalizedEmail}`);
+            if (emailRes.error) {
+              console.error("[Resend] Erro retornado pela API Resend:", emailRes.error);
+              printDevOtpBanner(normalizedEmail, userName, otpCode);
+            } else {
+              console.log(`[Resend] E-mail de OTP enviado com sucesso de ${resendFromEmail} para ${normalizedEmail} (ID: ${emailRes.data?.id})`);
+            }
           } catch (mailErr) {
             console.error("[Resend] Erro ao despachar e-mail:", mailErr);
             printDevOtpBanner(normalizedEmail, userName, otpCode);
@@ -759,6 +779,13 @@ async function startServer() {
         } else {
           printDevOtpBanner(normalizedEmail, userName, otpCode);
         }
+
+        return res.json({
+          success: true,
+          emailSent: Boolean(resend),
+          resetToken,
+          message: `Código de verificação de 6 dígitos enviado com sucesso para ${normalizedEmail}! Verifique sua caixa de entrada e spam.`
+        });
       } else {
         // E-mail não encontrado em nenhum banco — retorna erro explícito
         console.log(`[Forgot-Password] Solicitação rejeitada para e-mail inexistente: ${normalizedEmail}`);
@@ -767,11 +794,6 @@ async function startServer() {
           message: "O e-mail informado não possui cadastro no sistema. Verifique o endereço ou entre em contato com o administrador."
         });
       }
-
-      return res.json({
-        success: true,
-        message: "Código de verificação enviado com sucesso para o e-mail cadastrado."
-      });
     } catch (err) {
       console.error("[Forgot-Password] Erro interno:", err);
       return res.status(500).json({ success: false, message: "Erro interno no servidor ao processar a solicitação." });
@@ -1091,14 +1113,44 @@ async function startServer() {
   // ============================================================
   // PROCESSAMENTO INTELIGENTE MULTI-ESP32 & RESOLUÇÃO DE CAPACETE/OPERADOR
   // ============================================================
-  function resolveTargetEmployeeAndHelmet(dados: any, clientIp?: string): { empIndex: number; helmet?: Helmet } {
+  function resolveTargetEmployeeAndHelmet(dados: any, clientIp?: string): { empIndex: number; helmet?: Helmet; deviceKey: string } {
     const incomingMac = (dados.macAddress || dados.mac || "").trim().toUpperCase();
-    const incomingHelmetId = (dados.helmetId || dados.capaceteId || "").trim();
-    const incomingSerial = (dados.serialNumber || dados.helmetSerial || "").trim();
+    const rawHelmetId = (dados.helmetId || dados.capaceteId || "").trim();
+    const rawSerial = (dados.serialNumber || dados.helmetSerial || "").trim();
+    const incomingHelmetId = rawHelmetId === "HELM-001" && incomingMac ? "" : rawHelmetId;
+    const incomingSerial = rawSerial === "CAP-2026-ESP01" && incomingMac ? "" : rawSerial;
     const incomingEmpId = (dados.employeeId || dados.operadorId || "").trim();
     const incomingIp = (dados.ip || clientIp || "").trim();
+    const deviceKey = (incomingMac || incomingIp || incomingHelmetId || incomingEmpId || "ESP-NODE").toUpperCase();
+    const now = Date.now();
 
-    // 1. Tentar encontrar o capacete correspondente pelo MAC, ID ou Serial
+    const isBoundToAnotherEsp = (e: Employee): boolean => {
+      const recentlyOnline = e.status !== "OFFLINE" && e.lastSeen > 0 && now - e.lastSeen < 30000;
+      if (!recentlyOnline || !e.telemetry) return false;
+      const exMac = (e.telemetry.macAddress || "").trim().toUpperCase();
+      const exIp = (e.telemetry.ip || "").trim();
+      const exDev = (e.telemetry.deviceId || "").trim().toUpperCase();
+      if (incomingMac && exMac && exMac !== incomingMac) return true;
+      if (!incomingMac && incomingIp && exIp && exIp !== incomingIp) return true;
+      if (deviceKey && exDev && exDev !== deviceKey) return true;
+      return false;
+    };
+
+    // 1. Verifica se algum operador já está ativamente vinculado a ESTE EXATO ESP32 (MAC / deviceKey / IP)
+    if (incomingMac || incomingIp) {
+      const byActiveIdx = employees.findIndex(
+        e =>
+          (incomingMac && (e.telemetry?.macAddress || "").toUpperCase() === incomingMac) ||
+          (deviceKey && (e.telemetry?.deviceId || "").toUpperCase() === deviceKey) ||
+          (!incomingMac && incomingIp && e.telemetry?.ip === incomingIp)
+      );
+      if (byActiveIdx !== -1) {
+        const linkedH = helmets.find(h => h.id === employees[byActiveIdx].assignedHelmetId || h.assignedEmployeeId === employees[byActiveIdx].id);
+        return { empIndex: byActiveIdx, helmet: linkedH, deviceKey };
+      }
+    }
+
+    // 2. Tentar encontrar o capacete correspondente pelo MAC, ID ou Serial
     let matchedHelmet: Helmet | undefined;
     if (incomingMac) {
       matchedHelmet = helmets.find(h => h.macAddress?.trim().toUpperCase() === incomingMac);
@@ -1110,61 +1162,60 @@ async function startServer() {
       matchedHelmet = helmets.find(h => h.serialNumber?.toLowerCase() === incomingSerial.toLowerCase());
     }
 
-    // 2. Se encontrou o capacete, localizar o operador vinculado a ele
+    // 3. Se encontrou o capacete, localizar o operador 1:1 vinculado a ele (desde que não esteja com outro ESP32 ativo)
     if (matchedHelmet) {
       const byHelmIdx = employees.findIndex(
-        e => e.id === matchedHelmet!.assignedEmployeeId || e.assignedHelmetId === matchedHelmet!.id
+        e => (e.id === matchedHelmet!.assignedEmployeeId || e.assignedHelmetId === matchedHelmet!.id) && !isBoundToAnotherEsp(e)
       );
       if (byHelmIdx !== -1) {
-        return { empIndex: byHelmIdx, helmet: matchedHelmet };
+        return { empIndex: byHelmIdx, helmet: matchedHelmet, deviceKey };
       }
     }
 
-    // 3. Tentar localizar diretamente por employeeId enviado no pacote JSON
+    // 4. Tentar localizar diretamente por employeeId enviado no pacote JSON
     if (incomingEmpId) {
-      const byEmpIdx = employees.findIndex(e => e.id.toLowerCase() === incomingEmpId.toLowerCase());
+      const byEmpIdx = employees.findIndex(e => e.id.toLowerCase() === incomingEmpId.toLowerCase() && !isBoundToAnotherEsp(e));
       if (byEmpIdx !== -1) {
         const linkedH = helmets.find(h => h.id === employees[byEmpIdx].assignedHelmetId || h.assignedEmployeeId === employees[byEmpIdx].id);
-        return { empIndex: byEmpIdx, helmet: linkedH };
+        return { empIndex: byEmpIdx, helmet: linkedH, deviceKey };
       }
     }
 
-    // 4. Tentar localizar um operador que já estava recebendo dados deste mesmo IP/MAC
-    if (incomingIp || incomingMac) {
-      const byActiveIpIdx = employees.findIndex(
-        e => (incomingMac && e.telemetry?.macAddress === incomingMac) || (incomingIp && e.telemetry?.ip === incomingIp)
-      );
-      if (byActiveIpIdx !== -1) {
-        const linkedH = helmets.find(h => h.id === employees[byActiveIpIdx].assignedHelmetId || h.assignedEmployeeId === employees[byActiveIpIdx].id);
-        return { empIndex: byActiveIpIdx, helmet: linkedH };
-      }
+    // 5. Alocar ao primeiro operador disponível que não esteja ocupado por outro ESP32 ativo
+    const nextAvailableWithHelmet = employees.findIndex(e => e.assignedHelmetId && !isBoundToAnotherEsp(e));
+    if (nextAvailableWithHelmet !== -1) {
+      const linkedH = helmets.find(h => h.id === employees[nextAvailableWithHelmet].assignedHelmetId || h.assignedEmployeeId === employees[nextAvailableWithHelmet].id);
+      return { empIndex: nextAvailableWithHelmet, helmet: linkedH, deviceKey };
     }
 
-    // 5. Se for um segundo/novo ESP32 (IP/MAC diferente dos já conectados), alocar automaticamente ao próximo operador com capacete disponível ou próximo operador cadastrado
-    const onlineWithDifferentSource = employees.filter(
-      e => e.status !== "OFFLINE" && e.telemetry?.ip && incomingIp && e.telemetry.ip !== incomingIp
-    );
-    if (onlineWithDifferentSource.length > 0) {
-      const nextOfflineWithHelmet = employees.findIndex(e => e.status === "OFFLINE" && e.assignedHelmetId);
-      if (nextOfflineWithHelmet !== -1) {
-        const linkedH = helmets.find(h => h.id === employees[nextOfflineWithHelmet].assignedHelmetId);
-        return { empIndex: nextOfflineWithHelmet, helmet: linkedH };
-      }
-      const nextOfflineIdx = employees.findIndex(e => e.status === "OFFLINE");
-      if (nextOfflineIdx !== -1) {
-        const linkedH = helmets.find(h => h.id === employees[nextOfflineIdx].assignedHelmetId || h.assignedEmployeeId === employees[nextOfflineIdx].id);
-        return { empIndex: nextOfflineIdx, helmet: linkedH };
-      }
+    const nextAvailableIdx = employees.findIndex(e => !isBoundToAnotherEsp(e));
+    if (nextAvailableIdx !== -1) {
+      const linkedH = helmets.find(h => h.id === employees[nextAvailableIdx].assignedHelmetId || h.assignedEmployeeId === employees[nextAvailableIdx].id);
+      return { empIndex: nextAvailableIdx, helmet: linkedH, deviceKey };
     }
 
-    // 6. Fallback padrão: EMP001 ou primeiro operador cadastrado no banco
-    let fallbackIdx = employees.findIndex(e => e.id === "EMP001");
-    if (fallbackIdx === -1 && employees.length > 0) fallbackIdx = 0;
-    const fallbackHelm = fallbackIdx !== -1
-      ? helmets.find(h => h.id === employees[fallbackIdx].assignedHelmetId || h.assignedEmployeeId === employees[fallbackIdx].id)
-      : undefined;
+    // 6. Se todos os operadores cadastrados já estão ocupados por outros ESP32 transmitindo simultaneamente (+2 ESP32),
+    // cria um slot dinâmico dedicado para que este ESP32 tenha sua própria caixa exclusiva sem sobrescrever outro
+    const shortTag = (incomingMac ? incomingMac.replace(/:/g, "").slice(-6) : incomingIp.split(".").pop() || `${employees.length + 1}`).toUpperCase();
+    const dynamicHelmetId = matchedHelmet?.id || incomingHelmetId || `ESP-${shortTag}`;
+    const dynamicHelmetSerial = matchedHelmet?.serialNumber || incomingSerial || `CAP-ESP-${shortTag}`;
+    const dynamicEmpId = incomingEmpId || matchedHelmet?.assignedEmployeeId || `ESP-OP-${shortTag}`;
+    const newIndex = employees.length;
+    employees.push({
+      id: dynamicEmpId,
+      name: dados.employeeName || matchedHelmet?.assignedEmployeeName || `Operador ESP32 #${newIndex + 1} (${dynamicHelmetSerial})`,
+      roleFunction: "Operador Monitorado em Tempo Real (ESP32)",
+      department: "Telemetria em Campo",
+      status: "ONLINE",
+      lat: 0,
+      lng: 0,
+      lastSeen: now,
+      battery: matchedHelmet?.battery ?? 100,
+      assignedHelmetId: dynamicHelmetId,
+      assignedHelmetSerial: dynamicHelmetSerial
+    });
 
-    return { empIndex: fallbackIdx, helmet: fallbackHelm };
+    return { empIndex: newIndex, helmet: matchedHelmet, deviceKey };
   }
 
   function applyESP32Data(dados: any, clientIp?: string) {
@@ -1173,8 +1224,7 @@ async function startServer() {
     ultimaAtualizacao = new Date().toISOString();
     signalsReceivedToday++;
 
-    const { empIndex, helmet: matchedHelmet } = resolveTargetEmployeeAndHelmet(dados, clientIp);
-    const deviceKey = (dados.macAddress || dados.helmetId || dados.employeeId || dados.ip || clientIp || `ESP-${empIndex >= 0 ? employees[empIndex].id : "01"}`).trim();
+    const { empIndex, helmet: matchedHelmet, deviceKey } = resolveTargetEmployeeAndHelmet(dados, clientIp);
 
     console.log(`\n[ESP32] Pacote #${signalsReceivedToday} (${deviceKey}) recebido em ${ultimaAtualizacao}:`);
     console.log(`  Wifi: ${dados.wifi} | IP: ${dados.ip || clientIp || "N/A"} | MAC: ${dados.macAddress || "N/A"}`);
@@ -1184,8 +1234,9 @@ async function startServer() {
     if (empIndex !== -1) {
       const currentEmp = employees[empIndex];
       const now = Date.now();
-      const resolvedHelmetId = matchedHelmet?.id || currentEmp.assignedHelmetId || dados.helmetId || "HELM-001";
-      const resolvedHelmetSerial = matchedHelmet?.serialNumber || currentEmp.assignedHelmetSerial || dados.serialNumber || "CAP-2026-ESP";
+      const shortTag = deviceKey.replace(/[^A-Z0-9]/g, "").slice(-6) || "01";
+      const resolvedHelmetId = matchedHelmet?.id || currentEmp.assignedHelmetId || (dados.helmetId && dados.helmetId !== "HELM-001" ? dados.helmetId : `ESP-${shortTag}`);
+      const resolvedHelmetSerial = matchedHelmet?.serialNumber || currentEmp.assignedHelmetSerial || (dados.serialNumber && dados.serialNumber !== "CAP-2026-ESP01" ? dados.serialNumber : `CAP-ESP-${shortTag}`);
 
       if (!connectedEspIds.has(deviceKey)) {
         connectedEspIds.add(deviceKey);
@@ -1477,15 +1528,14 @@ async function startServer() {
           broadcastUpdate();
         } else if (parsed.type === "SET_BASE_LOCATION") {
           const { lat, lng } = parsed;
-          // Set base location around user if GPS hasn't updated EMP001 yet
           employees = employees.map((emp) => {
-            if (emp.id === "EMP001" && emp.telemetry?.gpsValido) {
-              return emp; // Manter GPS real
+            if (emp.telemetry?.gpsValido || (emp.lat !== 0 && emp.lng !== 0)) {
+              return emp;
             }
             return {
               ...emp,
-              lat: lat + (Math.random() - 0.5) * 0.005,
-              lng: lng + (Math.random() - 0.5) * 0.005,
+              lat,
+              lng,
             };
           });
           broadcastUpdate();

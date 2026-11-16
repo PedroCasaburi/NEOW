@@ -106,21 +106,29 @@ export default function EmployeeManagementModal({
 
   const openNewEmployeeForm = () => {
     if (isReadOnly) return;
-    const nextNum = employees.length + 1;
+    setFormError("");
+    const existingNums = employees
+      .map(emp => {
+        const m = String(emp.id || "").match(/(\d+)$/);
+        return m ? parseInt(m[1], 10) : 0;
+      })
+      .filter(n => !isNaN(n));
+    const nextNum = (existingNums.length > 0 ? Math.max(...existingNums) : 0) + 1;
+    const paddedNum = String(nextNum).padStart(3, "0");
     const newEmp: Employee = {
-      id: `EMP00${nextNum}`,
+      id: `EMP${paddedNum}`,
       name: "",
       cpf: "",
-      matricula: `IND-${1040 + nextNum}`,
-      roleFunction: "Operador de Máquinas",
-      department: "Usinagem & Montagem",
+      matricula: "",
+      roleFunction: "",
+      department: "",
       shift: "1º Turno (06h - 14h)",
       emergencyContact: "",
       status: "OFFLINE",
-      lat: -23.5505,
-      lng: -46.6333,
+      lat: 0,
+      lng: 0,
       lastSeen: 0,
-      battery: 100,
+      battery: 0,
       assignedHelmetId: null
     };
     setEditingEmployee(newEmp);
@@ -292,9 +300,14 @@ export default function EmployeeManagementModal({
 
                       <td className="py-4 px-3">
                         {assignedHelmet ? (
-                          <div className="flex items-center gap-1.5 text-yellow-400 font-mono text-xs font-semibold">
-                            <HardHat className="w-3.5 h-3.5" />
-                            {assignedHelmet.serialNumber}
+                          <div>
+                            <div className="flex items-center gap-1.5 text-yellow-400 font-mono text-xs font-semibold">
+                              <HardHat className="w-3.5 h-3.5" />
+                              {assignedHelmet.serialNumber}
+                            </div>
+                            <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-yellow-500/10 border border-yellow-500/20 text-[9px] font-mono text-yellow-300">
+                              Vínculo 1:1 • {assignedHelmet.id}
+                            </span>
                           </div>
                         ) : (
                           <span className="text-zinc-500 italic text-[11px]">Nenhum EPI vinculado</span>
@@ -438,18 +451,25 @@ export default function EmployeeManagementModal({
                       </select>
                     </div>
                     <div>
-                      <label className="block text-zinc-400 mb-1 font-semibold uppercase tracking-wider text-[10px]">Capacete Atribuído (EPI)</label>
+                      <label className="block text-zinc-400 mb-1 font-semibold uppercase tracking-wider text-[10px]">
+                        Capacete Atribuído (EPI — 1:1 Exclusivo)
+                      </label>
                       <select
                         value={editingEmployee.assignedHelmetId || ""}
                         onChange={(e) => setEditingEmployee({ ...editingEmployee, assignedHelmetId: e.target.value || null })}
                         className="w-full px-3 py-2 bg-zinc-950 border border-white/10 rounded-xl text-white focus:outline-none focus:border-yellow-500"
                       >
                         <option value="">Nenhum Capacete Vinculado</option>
-                        {helmets.map(h => (
-                          <option key={h.id} value={h.id}>
-                            {h.serialNumber} - {h.status === "IN_USE" ? "(Em Uso)" : "(Disponível)"}
-                          </option>
-                        ))}
+                        {helmets.map(h => {
+                          const otherEmp = employees.find(
+                            emp => emp.id !== editingEmployee.id && (emp.assignedHelmetId === h.id || h.assignedEmployeeId === emp.id)
+                          );
+                          return (
+                            <option key={h.id} value={h.id} disabled={Boolean(otherEmp)}>
+                              {h.serialNumber} ({h.id}){otherEmp ? ` — [Ocupado por ${otherEmp.name}]` : " — [Disponível 1:1]"}
+                            </option>
+                          );
+                        })}
                       </select>
                     </div>
                   </div>

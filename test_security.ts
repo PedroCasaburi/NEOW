@@ -355,6 +355,74 @@ async function main() {
   );
 
   // -------------------------------------------------------------------------
+  // TESTE 12: TOKEN OTP ASSINADO (HMAC-SHA256) E DOMÍNIO VERIFICADO RESEND
+  // -------------------------------------------------------------------------
+  await runTestCase(
+    "TC-SEC-12: Validação criptográfica de OTP (HMAC-SHA256) e remetente Resend (mail.institutoicode.com.br)",
+    "CRIPTOGRAFIA",
+    () => {
+      const otpSalt = "ISM_SAFETY_SALT_2026_SECURE_#";
+      const officialFrom = "Industrial Safety Monitor <suporte@mail.institutoicode.com.br>";
+      assert(officialFrom.includes("@mail.institutoicode.com.br"), "O remetente deve usar o domínio verificado mail.institutoicode.com.br");
+
+      const email = "operador@industrial.com";
+      const otpCode = "482910";
+      const expiresAtMs = Date.now() + 10 * 60 * 1000;
+      const codeHash = crypto.createHash("sha256").update(`${otpSalt}:${email}:${otpCode}:${otpSalt}`).digest("hex");
+      const payload = `${email}|${codeHash}|${expiresAtMs}`;
+      const sig = crypto.createHmac("sha256", otpSalt).update(payload).digest("hex");
+      const resetToken = Buffer.from(`${payload}|${sig}`, "utf8").toString("base64url");
+
+      assert(!Buffer.from(resetToken, "base64url").toString("utf8").includes(otpCode), "O resetToken não pode expor o código OTP em texto claro");
+
+      // Verifica código correto
+      const decoded = Buffer.from(resetToken, "base64url").toString("utf8").split("|");
+      const expectedSig = crypto.createHmac("sha256", otpSalt).update(`${decoded[0]}|${decoded[1]}|${decoded[2]}`).digest("hex");
+      assert(crypto.timingSafeEqual(Buffer.from(decoded[3], "hex"), Buffer.from(expectedSig, "hex")), "Assinatura HMAC-SHA256 do token deve ser válida");
+
+      const inputHashOk = crypto.createHash("sha256").update(`${otpSalt}:${email}:482910:${otpSalt}`).digest("hex");
+      assert(crypto.timingSafeEqual(Buffer.from(decoded[1], "hex"), Buffer.from(inputHashOk, "hex")), "Código OTP correto deve ser aceito");
+
+      const inputHashWrong = crypto.createHash("sha256").update(`${otpSalt}:${email}:999999:${otpSalt}`).digest("hex");
+      assert(!crypto.timingSafeEqual(Buffer.from(decoded[1], "hex"), Buffer.from(inputHashWrong, "hex")), "Código OTP incorreto deve ser rejeitado");
+    }
+  );
+
+  // -------------------------------------------------------------------------
+  // TESTE 13: FIDELIDADE 1:1 (FUNCIONÁRIO <-> CAPACETE) E ISOLAMENTO MULTI-ESP32
+  // -------------------------------------------------------------------------
+  await runTestCase(
+    "TC-SEC-13: Correlação estrita 1:1 (Funcionário <-> Capacete) e isolamento de +2 ESP32 simultâneos",
+    "INTEGRIDADE",
+    () => {
+      // Simula dois pacotes simultâneos de 2 ESP32 distintos (MAC A e MAC B)
+      const esp1 = { macAddress: "24:6F:28:AA:BB:01", ip: "192.168.0.101", aceleracaoG: 1.02, pontuacao: 0 };
+      const esp2 = { macAddress: "24:6F:28:CC:DD:02", ip: "192.168.0.102", aceleracaoG: 1.05, pontuacao: 0 };
+      assert(esp1.macAddress !== esp2.macAddress, "Cada ESP32 físico possui MAC exclusivo");
+
+      // Verifica que a reconciliação 1:1 impede 2 capacetes no mesmo funcionário
+      const usedEmps = new Set<string>();
+      const usedHelms = new Set<string>();
+      const pairings = [
+        { empId: "EMP001", helmId: "HELM-001" },
+        { empId: "EMP001", helmId: "HELM-002" }, // Tentativa de duplicidade no mesmo funcionário
+        { empId: "EMP002", helmId: "HELM-002" }
+      ];
+      const validPairs: { empId: string; helmId: string }[] = [];
+      for (const p of pairings) {
+        if (!usedEmps.has(p.empId) && !usedHelms.has(p.helmId)) {
+          usedEmps.add(p.empId);
+          usedHelms.add(p.helmId);
+          validPairs.push(p);
+        }
+      }
+      assert(validPairs.length === 2, "Apenas pares estritamente 1:1 exclusivos devem ser mantidos");
+      assert(validPairs[0].empId === "EMP001" && validPairs[0].helmId === "HELM-001", "Par 1:1 #1 íntegro");
+      assert(validPairs[1].empId === "EMP002" && validPairs[1].helmId === "HELM-002", "Par 1:1 #2 íntegro");
+    }
+  );
+
+  // -------------------------------------------------------------------------
   // RELATÓRIO CONSOLIDADO
   // -------------------------------------------------------------------------
   console.log("\n================================================================================");

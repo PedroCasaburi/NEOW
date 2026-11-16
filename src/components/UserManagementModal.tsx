@@ -202,10 +202,10 @@ export default function UserManagementModal({
       lastName: "",
       username: "",
       role: "VIEWER",
-      password: "123456",
+      password: "",
       cpf: "",
-      position: "Técnico de Segurança",
-      department: "Operações",
+      position: "",
+      department: "",
       email: "",
       phone: "",
       active: true
@@ -653,11 +653,11 @@ export default function UserManagementModal({
                       <label className="block text-zinc-400 mb-1 font-semibold uppercase tracking-wider text-[10px]">Senha</label>
                       <input 
                         type="text"
-                        required
-                        value={editingUser.password || "123456"}
+                        required={!editingUser.id}
+                        value={editingUser.password || ""}
                         onChange={(e) => setEditingUser({ ...editingUser, password: e.target.value })}
                         className="w-full px-3 py-2 bg-zinc-950 border border-white/10 rounded-xl text-white font-mono focus:outline-none focus:border-yellow-500"
-                        placeholder="123456"
+                        placeholder={editingUser.id ? "Manter senha atual ou digite nova" : "Mínimo 4 caracteres"}
                       />
                     </div>
                   </div>

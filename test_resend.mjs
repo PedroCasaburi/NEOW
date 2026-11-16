@@ -29,39 +29,43 @@ const resend = new Resend(apiKey);
 
 async function testResend() {
   try {
-    // 1. Verificar API Key (listando domínios)
+    // 1. Verificar listagem de domínios (opcional — chaves Sending Access retornam 401 restricted_api_key, o que é esperado)
     const domains = await resend.domains.list();
-    console.log('✅ API Key válida!');
-    console.log('Domínios verificados:', JSON.stringify(domains?.data?.data?.map(d => d.name) || []));
-    
-    // 2. Testar envio com o domínio verificado oficial
+    if (domains?.error) {
+      if (domains.error.name === 'restricted_api_key') {
+        console.log('ℹ️  Chave configurada em modo seguro "Sending Access" (restrita apenas para envio de e-mails).');
+      } else {
+        console.warn('⚠️  Aviso ao listar domínios:', JSON.stringify(domains.error));
+      }
+    } else {
+      console.log('✅ API Key Full Access válida!');
+      console.log('Domínios verificados:', JSON.stringify(domains?.data?.data?.map(d => d.name) || []));
+    }
+
+    // 2. Testar envio real com o domínio verificado oficial (mail.institutoicode.com.br)
+    const targetEmail = process.argv[2] || 'pedrocasaburi@hotmail.com';
     const result = await resend.emails.send({
       from: 'Industrial Safety Monitor <suporte@mail.institutoicode.com.br>',
-      to: ['pedrocasaburi@hotmail.com'], // Apenas o e-mail do dono da conta funciona sem domínio verificado
+      to: [targetEmail],
       subject: '[TESTE] Industrial Safety Monitor - Conectividade Resend OK',
       html: `
-        <h2>✅ Resend está funcionando!</h2>
-        <p>Este é um e-mail de teste da conexão Resend do Industrial Safety Monitor.</p>
-        <p>Timestamp: ${new Date().toISOString()}</p>
+        <h2>✅ Resend está funcionando com domínio verificado!</h2>
+        <p>Este é um e-mail de confirmação da integração Resend do <strong>Industrial Safety Monitor</strong>.</p>
+        <p><strong>Remetente:</strong> Industrial Safety Monitor &lt;suporte@mail.institutoicode.com.br&gt;</p>
+        <p><strong>Destinatário:</strong> ${targetEmail}</p>
+        <p><strong>Timestamp:</strong> ${new Date().toISOString()}</p>
       `
     });
-    
+
     if (result.error) {
       console.error('❌ Erro ao enviar e-mail:', JSON.stringify(result.error));
+      process.exit(1);
     } else {
-      console.log('✅ E-mail enviado com sucesso! ID:', result.data?.id);
+      console.log(`✅ E-mail enviado com sucesso para ${targetEmail}! ID:`, result.data?.id);
     }
   } catch (err) {
     console.error('❌ Falha no Resend:', err.message || err);
-    
-    if (err.message?.includes('API key')) {
-      console.log('\n⚠️  A chave API do Resend pode estar inválida ou expirada.');
-      console.log('    Obtenha uma nova em: https://resend.com/api-keys');
-    }
-    if (err.message?.includes('domain')) {
-      console.log('\n⚠️  Para enviar para qualquer e-mail, verifique um domínio em: https://resend.com/domains');
-      console.log('    Sem domínio verificado, só é possível enviar para o e-mail da conta Resend.');
-    }
+    process.exit(1);
   }
 }
 

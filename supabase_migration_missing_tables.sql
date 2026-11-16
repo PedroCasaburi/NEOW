@@ -149,12 +149,35 @@ BEGIN
 END $$;
 
 -- ============================================================
--- EMPLOYEE EMP005 — Augusto Melo (já existe no Supabase, garantir dados corretos)
+-- INTEGRIDADE ESTRITA 1:1 ENTRE FUNCIONÁRIOS E CAPACETES (SEM SEED DATA)
 -- ============================================================
-INSERT INTO employees (id, name, cpf, matricula, role_function, department, shift, emergency_contact, status, lat, lng, last_seen, battery, assigned_helmet_id, company_id)
-VALUES 
-('EMP005', 'Augusto Melo', '567.890.123-44', 'IND-1048', 'Técnico de Segurança do Trabalho', 'Segurança e Higiene Ocupacional', '1º Turno (06h - 14h)', '(11) 94444-5555 (Pai - Renato)', 'OFFLINE', -23.5545, -46.6373, 0, 100, NULL, 'COMP-001')
-ON CONFLICT (id) DO NOTHING;
+WITH ranked_helmets AS (
+    SELECT id, assigned_employee_id,
+           ROW_NUMBER() OVER (PARTITION BY assigned_employee_id ORDER BY id) AS rn
+    FROM helmets
+    WHERE assigned_employee_id IS NOT NULL
+)
+UPDATE helmets
+SET assigned_employee_id = NULL, status = 'AVAILABLE'
+WHERE id IN (SELECT id FROM ranked_helmets WHERE rn > 1);
+
+WITH ranked_employees AS (
+    SELECT id, assigned_helmet_id,
+           ROW_NUMBER() OVER (PARTITION BY assigned_helmet_id ORDER BY id) AS rn
+    FROM employees
+    WHERE assigned_helmet_id IS NOT NULL
+)
+UPDATE employees
+SET assigned_helmet_id = NULL
+WHERE id IN (SELECT id FROM ranked_employees WHERE rn > 1);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_helmets_unique_employee_1to1
+    ON helmets (assigned_employee_id)
+    WHERE assigned_employee_id IS NOT NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_employees_unique_helmet_1to1
+    ON employees (assigned_helmet_id)
+    WHERE assigned_helmet_id IS NOT NULL;
 
 -- ============================================================
 -- ROTINA DE HIGIENIZAÇÃO (HOUSEKEEPING) — LIMPEZA AUTOMÁTICA

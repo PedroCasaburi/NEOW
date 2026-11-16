@@ -103,16 +103,24 @@ export default function HelmetManagementModal({
 
   const openNewHelmetForm = () => {
     if (isReadOnly) return;
-    const nextNum = helmets.length + 1;
+    setFormError("");
+    const existingNums = helmets
+      .map(h => {
+        const m = String(h.id || "").match(/(\d+)$/);
+        return m ? parseInt(m[1], 10) : 0;
+      })
+      .filter(n => !isNaN(n));
+    const nextNum = (existingNums.length > 0 ? Math.max(...existingNums) : 0) + 1;
+    const paddedNum = String(nextNum).padStart(3, "0");
     const newHelmet: Helmet = {
-      id: `HELM-00${nextNum}`,
-      serialNumber: `CAP-2026-ESP0${nextNum}`,
-      macAddress: `24:6F:28:B4:7E:${(10 + nextNum).toString(16).toUpperCase()}`,
-      firmwareVersion: "v1.0.4",
+      id: `HELM-${paddedNum}`,
+      serialNumber: "",
+      macAddress: "",
+      firmwareVersion: "",
       battery: 100,
       status: "AVAILABLE",
-      lastCalibration: new Date().toISOString().split("T")[0],
-      nextInspection: new Date(Date.now() + 180 * 24 * 60 * 60 * 1000).toISOString().split("T")[0],
+      lastCalibration: "",
+      nextInspection: "",
       assignedEmployeeId: null
     };
     setEditingHelmet(newHelmet);
@@ -244,9 +252,9 @@ export default function HelmetManagementModal({
                       <td className="py-4 px-3">
                         <div className="flex items-center gap-1.5 text-zinc-300 font-mono text-[11px]">
                           <Cpu className="w-3.5 h-3.5 text-yellow-500" />
-                          {h.macAddress || "24:6F:28:XX:XX"}
+                          {h.macAddress || "Não informado"}
                         </div>
-                        <div className="text-[10px] text-zinc-500">Firmware: {h.firmwareVersion || "v1.0.4"}</div>
+                        <div className="text-[10px] text-zinc-500">Firmware: {h.firmwareVersion || "Não informado"}</div>
                       </td>
 
                       <td className="py-4 px-3">
@@ -276,9 +284,14 @@ export default function HelmetManagementModal({
 
                       <td className="py-4 px-3">
                         {assignedEmp ? (
-                          <div className="flex items-center gap-1.5 font-medium text-yellow-400">
-                            <User className="w-3.5 h-3.5" />
-                            {assignedEmp.name}
+                          <div>
+                            <div className="flex items-center gap-1.5 font-medium text-yellow-400">
+                              <User className="w-3.5 h-3.5" />
+                              {assignedEmp.name}
+                            </div>
+                            <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-yellow-500/10 border border-yellow-500/20 text-[9px] font-mono text-yellow-300">
+                              Vínculo 1:1 • {assignedEmp.matricula || assignedEmp.id}
+                            </span>
                           </div>
                         ) : (
                           <span className="text-zinc-500 italic text-[11px]">Nenhum operador vinculado</span>
@@ -288,7 +301,7 @@ export default function HelmetManagementModal({
                       <td className="py-4 px-3">
                         <div className="flex items-center gap-1.5 text-zinc-400 font-mono text-[11px]">
                           <Calendar className="w-3.5 h-3.5" />
-                          {h.nextInspection || "2026-12-31"}
+                          {h.nextInspection || "Não agendada"}
                         </div>
                       </td>
 
@@ -360,10 +373,10 @@ export default function HelmetManagementModal({
                       <label className="block text-zinc-400 mb-1 font-semibold uppercase tracking-wider text-[10px]">Versão de Firmware</label>
                       <input 
                         type="text"
-                        value={editingHelmet.firmwareVersion || "v1.0.4"}
+                        value={editingHelmet.firmwareVersion || ""}
                         onChange={(e) => setEditingHelmet({ ...editingHelmet, firmwareVersion: e.target.value })}
                         className="w-full px-3 py-2 bg-zinc-950 border border-white/10 rounded-xl text-white font-mono focus:outline-none focus:border-yellow-500"
-                        placeholder="v1.0.4"
+                        placeholder="Ex: v1.0.4"
                       />
                     </div>
                   </div>
@@ -380,7 +393,7 @@ export default function HelmetManagementModal({
                           setEditingHelmet({ ...editingHelmet, macAddress: formatMacAddress(e.target.value) });
                         }}
                         className="w-full px-3 py-2 bg-zinc-950 border border-white/10 rounded-xl text-white font-mono focus:outline-none focus:border-yellow-500"
-                        placeholder="24:6F:28:B4:7E:10"
+                        placeholder="AA:BB:CC:DD:EE:FF"
                       />
                     </div>
                     <div>
@@ -416,7 +429,9 @@ export default function HelmetManagementModal({
                       </select>
                     </div>
                     <div>
-                      <label className="block text-zinc-400 mb-1 font-semibold uppercase tracking-wider text-[10px]">Vincular a Funcionário</label>
+                      <label className="block text-zinc-400 mb-1 font-semibold uppercase tracking-wider text-[10px]">
+                        Vincular a Funcionário (1:1 Exclusivo)
+                      </label>
                       <select
                         value={editingHelmet.assignedEmployeeId || ""}
                         onChange={(e) => {
@@ -426,17 +441,22 @@ export default function HelmetManagementModal({
                             ...editingHelmet, 
                             assignedEmployeeId: val,
                             assignedEmployeeName: emp ? emp.name : null,
-                            status: val ? "IN_USE" : editingHelmet.status
+                            status: val ? "IN_USE" : "AVAILABLE"
                           });
                         }}
                         className="w-full px-3 py-2 bg-zinc-950 border border-white/10 rounded-xl text-white focus:outline-none focus:border-yellow-500"
                       >
                         <option value="">Sem vínculo (Almoxarifado)</option>
-                        {employees.map(emp => (
-                          <option key={emp.id} value={emp.id}>
-                            {emp.name} ({emp.id})
-                          </option>
-                        ))}
+                        {employees.map(emp => {
+                          const otherHelmet = helmets.find(
+                            h => h.id !== editingHelmet.id && (h.assignedEmployeeId === emp.id || emp.assignedHelmetId === h.id)
+                          );
+                          return (
+                            <option key={emp.id} value={emp.id} disabled={Boolean(otherHelmet)}>
+                              {emp.name} ({emp.matricula || emp.id}){otherHelmet ? ` — [Ocupado c/ ${otherHelmet.serialNumber}]` : " — [Livre 1:1]"}
+                            </option>
+                          );
+                        })}
                       </select>
                     </div>
                   </div>

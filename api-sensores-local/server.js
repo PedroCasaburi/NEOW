@@ -13,58 +13,80 @@ app.use(cors());
 app.use(express.json({ limit: '1mb' }));
 
 // ============================================================
-// ESTADO ATUAL DO ESP32
+// ESTADO ATUAL DOS DISPOSITIVOS ESP32 (MULTI-ESP32 SIMULTÂNEOS)
 // ============================================================
-// A API mantém exatamente o JSON recebido, sem renomear,
-// converter ou remover campos.
 let dadosESP32 = null;
 let ultimaAtualizacao = null;
+const dispositivosESP32 = new Map();
+
+function ResolverChaveDispositivo(body, reqIp) {
+  const mac = (body?.macAddress || body?.mac || '').trim().toUpperCase();
+  const ip = (body?.ip || reqIp || '').trim();
+  const helmetId = (body?.helmetId || body?.serialNumber || '').trim();
+  return mac || ip || helmetId || 'ESP32-DEFAULT';
+}
 
 // ============================================================
 // ROTA RAIZ
 // ============================================================
 app.get('/', (req, res) => {
   res.json({
-    status: 'API ESP32 funcionando',
+    status: 'API ESP32 funcionando (Suporte Multi-ESP32)',
     endpointRecebimento: 'POST /api/dados',
     endpointConsulta: 'GET /api/dados',
     endpointStatus: 'GET /api/status',
+    dispositivosAtivos: dispositivosESP32.size,
     ultimaAtualizacao
   });
 });
 
 // ============================================================
-// RECEBER DADOS DO ESP32
+// RECEBER DADOS DO ESP32 (1 OU +2 ESP32 AO MESMO TEMPO)
 // ============================================================
 app.post('/api/dados', (req, res) => {
-  dadosESP32 = req.body;
-  ultimaAtualizacao = new Date().toISOString();
+  const agoraIso = new Date().toISOString();
+  const chave = ResolverChaveDispositivo(req.body, req.ip);
+  const payloadComMetadados = {
+    ...req.body,
+    deviceKey: chave,
+    receivedAt: agoraIso
+  };
+
+  dadosESP32 = payloadComMetadados;
+  ultimaAtualizacao = agoraIso;
+  dispositivosESP32.set(chave, payloadComMetadados);
 
   console.log('\n========================================');
-  console.log('DADOS RECEBIDOS DO ESP32');
+  console.log(`DADOS RECEBIDOS DO ESP32 [${chave}] (${dispositivosESP32.size} ativo(s))`);
   console.log('========================================');
-  console.log(JSON.stringify(dadosESP32, null, 2));
+  console.log(JSON.stringify(payloadComMetadados, null, 2));
   console.log('========================================\n');
 
   res.status(200).json({
     sucesso: true,
+    dispositivo: chave,
+    dispositivosAtivos: dispositivosESP32.size,
     mensagem: 'Dados recebidos com sucesso.'
   });
 });
 
 // ============================================================
-// CONSULTAR DADOS DO ESP32
+// CONSULTAR DADOS DOS ESP32
 // ============================================================
 app.get('/api/dados', (req, res) => {
-  if (dadosESP32 === null) {
+  if (dadosESP32 === null && dispositivosESP32.size === 0) {
     return res.status(404).json({
       sucesso: false,
       mensagem: 'Ainda não existem dados do ESP32.'
     });
   }
 
-  // Retorna exatamente o JSON enviado pelo ESP32.
-  res.json(dadosESP32);
+  const devicesList = Array.from(dispositivosESP32.values());
+  res.json({
+    ...dadosESP32,
+    devices: devicesList,
+    activeDevicesCount: devicesList.length
+  });
 });
 
 // ============================================================

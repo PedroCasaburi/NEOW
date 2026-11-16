@@ -117,17 +117,111 @@ function saveToStorage<T>(key: string, data: T) {
 function purgeLegacySeedStorageOnce() {
   if (typeof window === "undefined") return;
   try {
-    const cleaned = localStorage.getItem("ism_seed_purged_v2");
+    const cleaned = localStorage.getItem("ism_seed_purged_v3");
     if (!cleaned) {
       localStorage.removeItem("ism_users");
       localStorage.removeItem("ism_helmets");
       localStorage.removeItem("ism_employees");
       localStorage.removeItem("ism_accidents");
-      localStorage.setItem("ism_seed_purged_v2", "true");
+      localStorage.removeItem("ism_guidelines");
+      localStorage.setItem("ism_seed_purged_v3", "true");
     }
   } catch {}
 }
 purgeLegacySeedStorageOnce();
+
+/**
+ * Garante relação estrita e bijetora 1:1 entre Funcionários (employees) e Capacetes (helmets).
+ * - Um Funcionário só pode ter no máximo 1 Capacete.
+ * - Um Capacete só pode ter no máximo 1 Funcionário.
+ */
+function reconcileOneToOnePairings(
+  rawEmployees: Employee[],
+  rawHelmets: Helmet[]
+): { employees: Employee[]; helmets: Helmet[] } {
+  const usedHelmetIds = new Set<string>();
+  const usedEmployeeIds = new Set<string>();
+
+  const helmetById = new Map<string, Helmet>();
+  rawHelmets.forEach((h) => helmetById.set(h.id, { ...h }));
+
+  const empById = new Map<string, Employee>();
+  rawEmployees.forEach((e) => empById.set(e.id, { ...e }));
+
+  // 1. Prioriza vínculos explícitos válidos a partir dos funcionários (1:1 estrito)
+  const reconciledEmployees: Employee[] = rawEmployees.map((emp) => {
+    const copy: Employee = { ...emp };
+    let candidateHelmetId =
+      copy.assignedHelmetId && helmetById.has(copy.assignedHelmetId)
+        ? copy.assignedHelmetId
+        : null;
+
+    if (!candidateHelmetId) {
+      const helmPointingToEmp = rawHelmets.find(
+        (h) => h.assignedEmployeeId === copy.id && !usedHelmetIds.has(h.id)
+      );
+      if (helmPointingToEmp) {
+        candidateHelmetId = helmPointingToEmp.id;
+      }
+    }
+
+    if (candidateHelmetId && !usedHelmetIds.has(candidateHelmetId)) {
+      usedHelmetIds.add(candidateHelmetId);
+      usedEmployeeIds.add(copy.id);
+      const helmObj = helmetById.get(candidateHelmetId);
+      copy.assignedHelmetId = candidateHelmetId;
+      copy.assignedHelmetSerial = helmObj?.serialNumber || copy.assignedHelmetSerial || null;
+    } else {
+      copy.assignedHelmetId = null;
+      copy.assignedHelmetSerial = null;
+    }
+    return copy;
+  });
+
+  // 2. Sincroniza capacetes para refletir exatamente os mesmos pares 1:1
+  const reconciledHelmets: Helmet[] = rawHelmets.map((helm) => {
+    const copy: Helmet = { ...helm };
+    const matchedEmp = reconciledEmployees.find((e) => e.assignedHelmetId === copy.id);
+
+    if (matchedEmp) {
+      copy.assignedEmployeeId = matchedEmp.id;
+      copy.assignedEmployeeName = matchedEmp.name;
+      if (copy.status === "AVAILABLE") {
+        copy.status = "IN_USE";
+      }
+    } else if (
+      copy.assignedEmployeeId &&
+      empById.has(copy.assignedEmployeeId) &&
+      !usedEmployeeIds.has(copy.assignedEmployeeId) &&
+      !usedHelmetIds.has(copy.id)
+    ) {
+      const targetEmp = reconciledEmployees.find((e) => e.id === copy.assignedEmployeeId);
+      if (targetEmp) {
+        usedHelmetIds.add(copy.id);
+        usedEmployeeIds.add(targetEmp.id);
+        targetEmp.assignedHelmetId = copy.id;
+        targetEmp.assignedHelmetSerial = copy.serialNumber;
+        copy.assignedEmployeeName = targetEmp.name;
+        if (copy.status === "AVAILABLE") {
+          copy.status = "IN_USE";
+        }
+      } else {
+        copy.assignedEmployeeId = null;
+        copy.assignedEmployeeName = null;
+        if (copy.status === "IN_USE") copy.status = "AVAILABLE";
+      }
+    } else {
+      copy.assignedEmployeeId = null;
+      copy.assignedEmployeeName = null;
+      if (copy.status === "IN_USE") {
+        copy.status = "AVAILABLE";
+      }
+    }
+    return copy;
+  });
+
+  return { employees: reconciledEmployees, helmets: reconciledHelmets };
+}
 
 // ============================================================
 // CANAL DE SINCRONIZAÇÃO BIDIRECIONAL EM TEMPO REAL (SUPABASE REALTIME)
@@ -1038,18 +1132,18 @@ export const dataService = {
     } else {
       savedRecord = {
         id: user.id || `USR-${Date.now()}`,
-        firstName: user.firstName || "Novo",
-        lastName: user.lastName || "Usuário",
+        firstName: user.firstName || "",
+        lastName: user.lastName || "",
         username: user.username || `user_${Date.now()}`,
         role: user.role || "VIEWER",
-        password: securePassword || (await hashPassword("123456")),
+        password: securePassword || (await hashPassword(`tmp_${Date.now()}`)),
         cpf: secureCpf || "",
         position: user.position || "",
         department: user.department || "",
         email: user.email || "",
         phone: user.phone || "",
         active: user.active ?? true,
-        companyId: user.companyId || "COMP-001",
+        companyId: user.companyId || undefined,
         createdAt: Date.now()
       };
       updatedUsers = [savedRecord, ...localUsers];
@@ -1123,7 +1217,7 @@ export const dataService = {
             return { success: false, message: `Erro ao atualizar usuário no Supabase: ${updateErr.message}` };
           }
         } else {
-          // Inserção de novo usuário no Supabase
+          // Inserção de novo usuário no Supabase (sem company_id fictício de seed)
           const insertPayload: any = {
             id: savedRecord.id,
             username: savedRecord.username,
@@ -1137,7 +1231,7 @@ export const dataService = {
             email: savedRecord.email || null,
             phone: savedRecord.phone || null,
             active: savedRecord.active,
-            company_id: savedRecord.companyId || "COMP-001"
+            company_id: savedRecord.companyId || null
           };
 
           const { error: insertErr } = await supabase
@@ -1230,25 +1324,47 @@ export const dataService = {
   },
 
   // ------------------------------------------------------------
-  // CAPACETES INTELIGENTES (HELMETS)
+  // CAPACETES INTELIGENTES (HELMETS) — RELAÇÃO ESTRITA 1:1 COM EMPLOYEES
   // ------------------------------------------------------------
   async getHelmets(): Promise<Helmet[]> {
     if (supabase) {
       try {
-        const { data, error } = await supabase.from("helmets").select("*").order("id", { ascending: true });
+        const [{ data, error }, { data: empsData }] = await Promise.all([
+          supabase.from("helmets").select("*").order("id", { ascending: true }),
+          supabase.from("employees").select("id, name, assigned_helmet_id")
+        ]);
         if (!error && data) {
-          const mappedHelmets: Helmet[] = data.map(h => ({
-            id: h.id,
-            serialNumber: h.serial_number,
-            macAddress: h.mac_address,
-            firmwareVersion: h.firmware_version,
-            battery: h.battery,
-            status: h.status,
-            lastCalibration: h.last_calibration ? h.last_calibration.split("T")[0] : undefined,
-            nextInspection: h.next_inspection ? h.next_inspection.split("T")[0] : undefined,
-            assignedEmployeeId: h.assigned_employee_id,
-            companyId: h.company_id
-          }));
+          const empsList = empsData || [];
+          const usedEmpIds = new Set<string>();
+          const mappedHelmets: Helmet[] = data.map(h => {
+            const matchedEmp = empsList.find(
+              e =>
+                !usedEmpIds.has(e.id) &&
+                (e.id === h.assigned_employee_id || e.assigned_helmet_id === h.id)
+            );
+            if (matchedEmp) {
+              usedEmpIds.add(matchedEmp.id);
+            }
+            const resolvedEmpId = matchedEmp ? matchedEmp.id : null;
+            const resolvedStatus = resolvedEmpId
+              ? "IN_USE"
+              : h.status === "IN_USE"
+              ? "AVAILABLE"
+              : h.status;
+            return {
+              id: h.id,
+              serialNumber: h.serial_number,
+              macAddress: h.mac_address || undefined,
+              firmwareVersion: h.firmware_version || undefined,
+              battery: typeof h.battery === "number" ? h.battery : 100,
+              status: resolvedStatus,
+              lastCalibration: h.last_calibration ? h.last_calibration.split("T")[0] : undefined,
+              nextInspection: h.next_inspection ? h.next_inspection.split("T")[0] : undefined,
+              assignedEmployeeId: resolvedEmpId,
+              assignedEmployeeName: matchedEmp ? matchedEmp.name : null,
+              companyId: h.company_id || undefined
+            };
+          });
           saveToStorage("ism_helmets", mappedHelmets);
           return mappedHelmets;
         }
@@ -1256,7 +1372,9 @@ export const dataService = {
         console.warn("[dataService] Erro ao buscar capacetes do Supabase:", e);
       }
     }
-    return getFromStorage<Helmet[]>("ism_helmets", EMPTY_HELMETS);
+    const localHelmets = getFromStorage<Helmet[]>("ism_helmets", EMPTY_HELMETS);
+    const localEmployees = getFromStorage<Employee[]>("ism_employees", EMPTY_EMPLOYEES);
+    return reconcileOneToOnePairings(localEmployees, localHelmets).helmets;
   },
 
   async saveHelmet(helmet: Helmet): Promise<MutationResult<Helmet>> {
@@ -1265,39 +1383,58 @@ export const dataService = {
       return { success: false, message: rbac.message || "Perfil Visualizador não possui permissão para alterar capacetes." };
     }
     const helmets = getFromStorage<Helmet[]>("ism_helmets", EMPTY_HELMETS);
+    const employees = getFromStorage<Employee[]>("ism_employees", EMPTY_EMPLOYEES);
     const index = helmets.findIndex(h => h.id === helmet.id);
-    const sanitizedAssignedEmp = (helmet.assignedEmployeeId && helmet.assignedEmployeeId !== "none" && helmet.assignedEmployeeId.trim() !== "") 
-      ? helmet.assignedEmployeeId.trim() 
-      : null;
+    const sanitizedAssignedEmp =
+      helmet.assignedEmployeeId &&
+      helmet.assignedEmployeeId !== "none" &&
+      helmet.assignedEmployeeId.trim() !== ""
+        ? helmet.assignedEmployeeId.trim()
+        : null;
+
+    // Regra 1:1 Estrita: se tiver funcionário vinculado, status é obrigatoriamente IN_USE;
+    // se não tiver funcionário vinculado e status estava IN_USE, volta para AVAILABLE.
+    const resolvedStatus = sanitizedAssignedEmp
+      ? "IN_USE"
+      : helmet.status === "IN_USE"
+      ? "AVAILABLE"
+      : helmet.status || "AVAILABLE";
+
+    const targetEmpObj = sanitizedAssignedEmp
+      ? employees.find(e => e.id === sanitizedAssignedEmp)
+      : undefined;
 
     const cleanedHelmet: Helmet = {
       ...helmet,
+      status: resolvedStatus,
       assignedEmployeeId: sanitizedAssignedEmp,
+      assignedEmployeeName: targetEmpObj ? targetEmpObj.name : helmet.assignedEmployeeName || null,
       battery: Math.min(100, Math.max(0, Number(helmet.battery) || 0))
     };
 
-    let updatedHelmets: Helmet[];
-    if (index >= 0) {
-      updatedHelmets = [...helmets];
-      updatedHelmets[index] = cleanedHelmet;
-    } else {
-      updatedHelmets = [...helmets, cleanedHelmet];
-    }
-
-    // Persistir no Supabase se ativo
+    // Persistir no Supabase respeitando unicidade estrita 1:1
     if (supabase) {
       try {
+        // 1. Se este capacete está sendo vinculado a um funcionário E1, liberar qualquer OUTRO capacete que estivesse vinculado a E1
+        if (cleanedHelmet.assignedEmployeeId) {
+          await supabase
+            .from("helmets")
+            .update({ assigned_employee_id: null, status: "AVAILABLE" })
+            .eq("assigned_employee_id", cleanedHelmet.assignedEmployeeId)
+            .neq("id", cleanedHelmet.id);
+        }
+
         const payload = {
           id: cleanedHelmet.id,
-          serial_number: cleanedHelmet.serialNumber,
-          mac_address: cleanedHelmet.macAddress || null,
-          firmware_version: cleanedHelmet.firmwareVersion || "v1.0.4",
+          serial_number: cleanedHelmet.serialNumber.trim(),
+          mac_address: cleanedHelmet.macAddress?.trim() || null,
+          firmware_version: cleanedHelmet.firmwareVersion?.trim() || null,
           battery: cleanedHelmet.battery,
           status: cleanedHelmet.status,
           last_calibration: safeIsoDate(cleanedHelmet.lastCalibration),
           next_inspection: safeIsoDate(cleanedHelmet.nextInspection),
           assigned_employee_id: cleanedHelmet.assignedEmployeeId,
-          company_id: cleanedHelmet.companyId || "COMP-001"
+          company_id: cleanedHelmet.companyId || null
         };
 
         const { data: existingH, error: checkErr } = await supabase
@@ -1332,18 +1469,20 @@ export const dataService = {
           }
         }
 
-        // Sincronização Cruzada no Supabase com tabela employees:
+        // 2. Sincronização Cruzada 1:1 na tabela employees:
         if (cleanedHelmet.assignedEmployeeId) {
-          await supabase
-            .from("employees")
-            .update({ assigned_helmet_id: cleanedHelmet.id })
-            .eq("id", cleanedHelmet.assignedEmployeeId);
-
+          // Desvincula qualquer outro funcionário que anteriormente apontasse para este capacete
           await supabase
             .from("employees")
             .update({ assigned_helmet_id: null })
             .eq("assigned_helmet_id", cleanedHelmet.id)
             .neq("id", cleanedHelmet.assignedEmployeeId);
+
+          // Vincula exclusivamente o funcionário escolhido a este capacete
+          await supabase
+            .from("employees")
+            .update({ assigned_helmet_id: cleanedHelmet.id })
+            .eq("id", cleanedHelmet.assignedEmployeeId);
         } else {
           await supabase
             .from("employees")
@@ -1356,12 +1495,55 @@ export const dataService = {
       }
     }
 
-    saveToStorage("ism_helmets", updatedHelmets);
+    // Atualiza LocalStorage aplicando a mesma regra bijetora 1:1 em ism_helmets e ism_employees
+    let rawUpdatedHelmets: Helmet[];
+    if (index >= 0) {
+      rawUpdatedHelmets = [...helmets];
+      rawUpdatedHelmets[index] = cleanedHelmet;
+    } else {
+      rawUpdatedHelmets = [...helmets, cleanedHelmet];
+    }
+
+    // Garante que nenhum outro capacete mantenha o mesmo funcionário
+    rawUpdatedHelmets = rawUpdatedHelmets.map(h => {
+      if (h.id !== cleanedHelmet.id && cleanedHelmet.assignedEmployeeId && h.assignedEmployeeId === cleanedHelmet.assignedEmployeeId) {
+        return {
+          ...h,
+          assignedEmployeeId: null,
+          assignedEmployeeName: null,
+          status: h.status === "IN_USE" ? "AVAILABLE" : h.status
+        };
+      }
+      return h;
+    });
+
+    // Atualiza a lista local de funcionários para manter 1:1
+    const updatedEmployees = employees.map(e => {
+      if (cleanedHelmet.assignedEmployeeId && e.id === cleanedHelmet.assignedEmployeeId) {
+        return {
+          ...e,
+          assignedHelmetId: cleanedHelmet.id,
+          assignedHelmetSerial: cleanedHelmet.serialNumber
+        };
+      }
+      if (e.assignedHelmetId === cleanedHelmet.id && e.id !== cleanedHelmet.assignedEmployeeId) {
+        return {
+          ...e,
+          assignedHelmetId: null,
+          assignedHelmetSerial: null
+        };
+      }
+      return e;
+    });
+
+    saveToStorage("ism_helmets", rawUpdatedHelmets);
+    saveToStorage("ism_employees", updatedEmployees);
     notifyRealtimeListeners("helmets", index >= 0 ? "UPDATE" : "INSERT", cleanedHelmet);
+    notifyRealtimeListeners("employees", "UPDATE", { helmetId: cleanedHelmet.id });
 
     return { 
       success: true, 
-      message: index >= 0 ? "Capacete atualizado com sucesso no Supabase!" : "Capacete cadastrado com sucesso no Supabase!", 
+      message: index >= 0 ? "Capacete atualizado e vínculo 1:1 sincronizado no Supabase!" : "Capacete cadastrado e vínculo 1:1 sincronizado no Supabase!", 
       data: cleanedHelmet 
     };
   },
@@ -1374,6 +1556,12 @@ export const dataService = {
     let helmets = getFromStorage<Helmet[]>("ism_helmets", EMPTY_HELMETS);
     helmets = helmets.filter(h => h.id !== id);
     saveToStorage("ism_helmets", helmets);
+
+    // Desvincula 1:1 no cache local de funcionários
+    const employees = getFromStorage<Employee[]>("ism_employees", EMPTY_EMPLOYEES).map(e =>
+      e.assignedHelmetId === id ? { ...e, assignedHelmetId: null, assignedHelmetSerial: null } : e
+    );
+    saveToStorage("ism_employees", employees);
 
     if (supabase) {
       try {
@@ -1389,11 +1577,12 @@ export const dataService = {
       }
     }
     notifyRealtimeListeners("helmets", "DELETE", { id });
-    return { success: true, message: "Capacete excluído com sucesso do Supabase!" };
+    notifyRealtimeListeners("employees", "UPDATE", { unlinkedHelmetId: id });
+    return { success: true, message: "Capacete excluído e vínculo 1:1 liberado no Supabase!" };
   },
 
   // ------------------------------------------------------------
-  // FUNCIONÁRIOS / OPERADORES (EMPLOYEES)
+  // FUNCIONÁRIOS / OPERADORES (EMPLOYEES) — RELAÇÃO ESTRITA 1:1 COM HELMETS
   // ------------------------------------------------------------
   async getEmployees(): Promise<Employee[]> {
     if (supabase) {
@@ -1404,8 +1593,16 @@ export const dataService = {
         ]);
         if (!error && data) {
           const helmsList = helmsData || [];
+          const usedHelmetIds = new Set<string>();
           const mappedEmployees: Employee[] = await Promise.all(data.map(async e => {
-            const linkedHelm = helmsList.find(h => h.id === e.assigned_helmet_id || h.assigned_employee_id === e.id);
+            const linkedHelm = helmsList.find(
+              h =>
+                !usedHelmetIds.has(h.id) &&
+                (h.id === e.assigned_helmet_id || h.assigned_employee_id === e.id)
+            );
+            if (linkedHelm) {
+              usedHelmetIds.add(linkedHelm.id);
+            }
             return {
               id: e.id,
               name: e.name,
@@ -1420,8 +1617,8 @@ export const dataService = {
               lng: typeof e.lng === "number" ? e.lng : -46.6333,
               lastSeen: Number(e.last_seen) || 0,
               battery: typeof e.battery === "number" ? e.battery : 100,
-              assignedHelmetId: e.assigned_helmet_id || linkedHelm?.id || null,
-              assignedHelmetSerial: linkedHelm?.serial_number || null
+              assignedHelmetId: linkedHelm ? linkedHelm.id : null,
+              assignedHelmetSerial: linkedHelm ? linkedHelm.serial_number : null
             };
           }));
           saveToStorage("ism_employees", mappedEmployees);
@@ -1432,7 +1629,9 @@ export const dataService = {
       }
     }
     const localEmployees = getFromStorage<Employee[]>("ism_employees", EMPTY_EMPLOYEES);
-    return Promise.all(localEmployees.map(async e => ({
+    const localHelmets = getFromStorage<Helmet[]>("ism_helmets", EMPTY_HELMETS);
+    const reconciled = reconcileOneToOnePairings(localEmployees, localHelmets).employees;
+    return Promise.all(reconciled.map(async e => ({
       ...e,
       cpf: await decryptCPF(e.cpf || "")
     })));
@@ -1444,49 +1643,59 @@ export const dataService = {
       return { success: false, message: rbac.message || "Perfil Visualizador não possui permissão para alterar operadores." };
     }
     const employees = getFromStorage<Employee[]>("ism_employees", EMPTY_EMPLOYEES);
+    const helmets = getFromStorage<Helmet[]>("ism_helmets", EMPTY_HELMETS);
     const index = employees.findIndex(e => e.id === employee.id);
-    const sanitizedHelmetId = (employee.assignedHelmetId && employee.assignedHelmetId !== "none" && employee.assignedHelmetId.trim() !== "") 
-      ? employee.assignedHelmetId.trim() 
-      : null;
+    const sanitizedHelmetId =
+      employee.assignedHelmetId &&
+      employee.assignedHelmetId !== "none" &&
+      employee.assignedHelmetId.trim() !== ""
+        ? employee.assignedHelmetId.trim()
+        : null;
 
     let secureCpf = employee.cpf;
     if (secureCpf && secureCpf.trim() !== "" && !isCPFEncrypted(secureCpf)) {
       secureCpf = await encryptCPF(secureCpf);
     }
 
+    const targetHelmObj = sanitizedHelmetId
+      ? helmets.find(h => h.id === sanitizedHelmetId)
+      : undefined;
+
     const cleanedEmployee: Employee = {
       ...employee,
       cpf: secureCpf || "",
-      assignedHelmetId: sanitizedHelmetId
+      assignedHelmetId: sanitizedHelmetId,
+      assignedHelmetSerial: targetHelmObj ? targetHelmObj.serialNumber : (sanitizedHelmetId ? employee.assignedHelmetSerial : null)
     };
 
-    let updatedEmployees: Employee[];
-    if (index >= 0) {
-      updatedEmployees = [...employees];
-      updatedEmployees[index] = cleanedEmployee;
-    } else {
-      updatedEmployees = [...employees, cleanedEmployee];
-    }
-
-    // Persistir no Supabase se ativo
+    // Persistir no Supabase respeitando unicidade estrita 1:1
     if (supabase) {
       try {
+        // 1. Se este funcionário está sendo vinculado a um capacete H1, desvincula qualquer OUTRO funcionário que apontasse para H1
+        if (cleanedEmployee.assignedHelmetId) {
+          await supabase
+            .from("employees")
+            .update({ assigned_helmet_id: null })
+            .eq("assigned_helmet_id", cleanedEmployee.assignedHelmetId)
+            .neq("id", cleanedEmployee.id);
+        }
+
         const payload = {
           id: cleanedEmployee.id,
-          name: cleanedEmployee.name,
+          name: cleanedEmployee.name.trim(),
           cpf: secureCpf || null,
-          matricula: cleanedEmployee.matricula || null,
-          role_function: cleanedEmployee.roleFunction || null,
-          department: cleanedEmployee.department || null,
-          shift: cleanedEmployee.shift || null,
-          emergency_contact: cleanedEmployee.emergencyContact || null,
+          matricula: cleanedEmployee.matricula?.trim() || null,
+          role_function: cleanedEmployee.roleFunction?.trim() || null,
+          department: cleanedEmployee.department?.trim() || null,
+          shift: cleanedEmployee.shift?.trim() || null,
+          emergency_contact: cleanedEmployee.emergencyContact?.trim() || null,
           status: cleanedEmployee.status || "OFFLINE",
           lat: typeof cleanedEmployee.lat === "number" ? cleanedEmployee.lat : -23.5505,
           lng: typeof cleanedEmployee.lng === "number" ? cleanedEmployee.lng : -46.6333,
           last_seen: cleanedEmployee.lastSeen || 0,
           battery: typeof cleanedEmployee.battery === "number" ? cleanedEmployee.battery : 100,
           assigned_helmet_id: cleanedEmployee.assignedHelmetId,
-          company_id: cleanedEmployee.companyId || "COMP-001"
+          company_id: cleanedEmployee.companyId || null
         };
 
         const { data: existingE, error: checkErr } = await supabase
@@ -1521,18 +1730,20 @@ export const dataService = {
           }
         }
 
-        // Sincronização Cruzada no Supabase com tabela helmets:
+        // 2. Sincronização Cruzada 1:1 na tabela helmets:
         if (cleanedEmployee.assignedHelmetId) {
-          await supabase
-            .from("helmets")
-            .update({ status: "IN_USE", assigned_employee_id: cleanedEmployee.id })
-            .eq("id", cleanedEmployee.assignedHelmetId);
-
+          // Libera qualquer outro capacete que anteriormente apontasse para este funcionário
           await supabase
             .from("helmets")
             .update({ status: "AVAILABLE", assigned_employee_id: null })
             .eq("assigned_employee_id", cleanedEmployee.id)
             .neq("id", cleanedEmployee.assignedHelmetId);
+
+          // Vincula exclusivamente o capacete escolhido a este funcionário
+          await supabase
+            .from("helmets")
+            .update({ status: "IN_USE", assigned_employee_id: cleanedEmployee.id })
+            .eq("id", cleanedEmployee.assignedHelmetId);
         } else {
           await supabase
             .from("helmets")
@@ -1545,12 +1756,54 @@ export const dataService = {
       }
     }
 
-    saveToStorage("ism_employees", updatedEmployees);
+    // Atualiza LocalStorage mantendo integridade estrita 1:1 em ism_employees e ism_helmets
+    let rawUpdatedEmployees: Employee[];
+    if (index >= 0) {
+      rawUpdatedEmployees = [...employees];
+      rawUpdatedEmployees[index] = cleanedEmployee;
+    } else {
+      rawUpdatedEmployees = [...employees, cleanedEmployee];
+    }
+
+    rawUpdatedEmployees = rawUpdatedEmployees.map(e => {
+      if (e.id !== cleanedEmployee.id && cleanedEmployee.assignedHelmetId && e.assignedHelmetId === cleanedEmployee.assignedHelmetId) {
+        return {
+          ...e,
+          assignedHelmetId: null,
+          assignedHelmetSerial: null
+        };
+      }
+      return e;
+    });
+
+    const updatedHelmets = helmets.map(h => {
+      if (cleanedEmployee.assignedHelmetId && h.id === cleanedEmployee.assignedHelmetId) {
+        return {
+          ...h,
+          assignedEmployeeId: cleanedEmployee.id,
+          assignedEmployeeName: cleanedEmployee.name,
+          status: "IN_USE" as const
+        };
+      }
+      if (h.assignedEmployeeId === cleanedEmployee.id && h.id !== cleanedEmployee.assignedHelmetId) {
+        return {
+          ...h,
+          assignedEmployeeId: null,
+          assignedEmployeeName: null,
+          status: (h.status === "IN_USE" ? "AVAILABLE" : h.status) as Helmet["status"]
+        };
+      }
+      return h;
+    });
+
+    saveToStorage("ism_employees", rawUpdatedEmployees);
+    saveToStorage("ism_helmets", updatedHelmets);
     notifyRealtimeListeners("employees", index >= 0 ? "UPDATE" : "INSERT", cleanedEmployee);
+    notifyRealtimeListeners("helmets", "UPDATE", { employeeId: cleanedEmployee.id });
 
     return { 
       success: true, 
-      message: index >= 0 ? "Operador atualizado com sucesso no Supabase!" : "Operador cadastrado com sucesso no Supabase!", 
+      message: index >= 0 ? "Operador atualizado e vínculo 1:1 sincronizado no Supabase!" : "Operador cadastrado e vínculo 1:1 sincronizado no Supabase!", 
       data: cleanedEmployee 
     };
   },
@@ -1563,6 +1816,14 @@ export const dataService = {
     let employees = getFromStorage<Employee[]>("ism_employees", EMPTY_EMPLOYEES);
     employees = employees.filter(e => e.id !== id);
     saveToStorage("ism_employees", employees);
+
+    // Libera o capacete vinculado 1:1 no cache local
+    const helmets = getFromStorage<Helmet[]>("ism_helmets", EMPTY_HELMETS).map(h =>
+      h.assignedEmployeeId === id
+        ? { ...h, assignedEmployeeId: null, assignedEmployeeName: null, status: (h.status === "IN_USE" ? "AVAILABLE" : h.status) as Helmet["status"] }
+        : h
+    );
+    saveToStorage("ism_helmets", helmets);
 
     if (supabase) {
       try {
@@ -1578,7 +1839,8 @@ export const dataService = {
       }
     }
     notifyRealtimeListeners("employees", "DELETE", { id });
-    return { success: true, message: "Funcionário excluído com sucesso do Supabase!" };
+    notifyRealtimeListeners("helmets", "UPDATE", { unlinkedEmployeeId: id });
+    return { success: true, message: "Funcionário excluído e capacete 1:1 liberado no Supabase!" };
   },
 
   // ------------------------------------------------------------
@@ -1707,40 +1969,66 @@ export const dataService = {
   // ------------------------------------------------------------
   async requestPasswordReset(email: string): Promise<{ success: boolean; message: string }> {
     const normalizedEmail = email.trim().toLowerCase();
-    const apiBase = (import.meta as any).env?.VITE_API_URL || "";
+    const apiBase = ((import.meta as any).env?.VITE_API_URL || "").trim().replace(/\/$/, "");
 
-    // 1. Tentar despachar pelo servidor backend (com Resend)
-    try {
-      const res = await fetch(`${apiBase}/api/auth/forgot-password`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: normalizedEmail })
-      });
-      const contentType = res.headers.get("content-type") || "";
-      if (contentType.includes("application/json")) {
-        const data = await res.json();
-        if (res.ok && data.success) {
-          if (data.demoOtp) {
-            const resets = getFromStorage<any[]>("ism_password_resets", []);
-            resets.push({
-              email: normalizedEmail,
-              code: data.demoOtp,
-              expires_at: Date.now() + 10 * 60 * 1000,
-              used: false
-            });
-            saveToStorage("ism_password_resets", resets);
+    // Verifica se o usuário já existe no cache local para enviar nome ao template do Resend
+    const localUsers = getFromStorage<UserRecord[]>("ism_users", EMPTY_USERS);
+    const localMatchedUser = localUsers.find(
+      (u) => (u.email || "").trim().toLowerCase() === normalizedEmail && u.active !== false
+    );
+    const knownUserName = localMatchedUser
+      ? `${localMatchedUser.firstName || ""} ${localMatchedUser.lastName || ""}`.trim() || localMatchedUser.username
+      : undefined;
+
+    // Lista de endpoints para tentar em ordem:
+    // 1º rota relativa do próprio domínio (Vercel Serverless Function /api/auth/forgot-password ou server.ts local)
+    // 2º VITE_API_URL caso configurada para um gateway externo distinto
+    const endpointsToTry = ["/api/auth/forgot-password"];
+    if (apiBase && !endpointsToTry.includes(`${apiBase}/api/auth/forgot-password`)) {
+      endpointsToTry.push(`${apiBase}/api/auth/forgot-password`);
+    }
+
+    for (const endpoint of endpointsToTry) {
+      try {
+        const res = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: normalizedEmail, knownUserName })
+        });
+        const contentType = res.headers.get("content-type") || "";
+        if (contentType.includes("application/json")) {
+          const data = await res.json();
+          if (res.ok && data.success) {
+            if (data.resetToken) {
+              try {
+                sessionStorage.setItem(`ism_reset_token_${normalizedEmail}`, data.resetToken);
+              } catch {}
+            }
+            if (data.demoOtp) {
+              const resets = getFromStorage<any[]>("ism_password_resets", []);
+              resets.push({
+                email: normalizedEmail,
+                code: data.demoOtp,
+                expires_at: Date.now() + 10 * 60 * 1000,
+                used: false
+              });
+              saveToStorage("ism_password_resets", resets);
+            }
+            const log = createAuditLog("PASSWORD_RESET_REQUEST", normalizedEmail, undefined, "Solicitação de código OTP enviada via Resend/Backend");
+            const logs = getFromStorage<SecurityAuditRecord[]>("ism_audit_logs", []);
+            logs.unshift(log);
+            saveToStorage("ism_audit_logs", logs.slice(0, 100));
+            return {
+              success: true,
+              message: data.message || `Código de verificação enviado para ${normalizedEmail}.`
+            };
+          } else if (!res.ok && data.message) {
+            return { success: false, message: data.message };
           }
-          const log = createAuditLog("PASSWORD_RESET_REQUEST", normalizedEmail, undefined, "Solicitação de código OTP enviada via backend");
-          const logs = getFromStorage<SecurityAuditRecord[]>("ism_audit_logs", []);
-          logs.unshift(log);
-          saveToStorage("ism_audit_logs", logs.slice(0, 100));
-          return { success: true, message: data.message || "Se o e-mail estiver cadastrado, um código foi enviado." };
-        } else if (!res.ok && data.message) {
-          return { success: false, message: data.message };
         }
+      } catch (e) {
+        console.info(`[dataService] Endpoint ${endpoint} não acessível no momento:`, e);
       }
-    } catch (e) {
-      console.info("[dataService] Backend local não acessível no momento. Utilizando contingência direta Supabase/Nuvem:", e);
     }
 
     // 2. Contingência autônoma: Supabase Cloud ou Local Storage (garante funcionamento no Vercel e na banca)
@@ -1843,44 +2131,73 @@ export const dataService = {
   async resetPasswordWithOtp(email: string, code: string, newPassword: string): Promise<{ success: boolean; message: string }> {
     const normalizedEmail = email.trim().toLowerCase();
     const cleanCode = code.trim();
-    const apiBase = (import.meta as any).env?.VITE_API_URL || "";
-
-    // 1. Tentar validar via backend
+    const apiBase = ((import.meta as any).env?.VITE_API_URL || "").trim().replace(/\/$/, "");
+    let resetToken = "";
     try {
-      const res = await fetch(`${apiBase}/api/auth/reset-password`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          email: normalizedEmail,
-          code: cleanCode,
-          newPassword
-        })
-      });
-      const contentType = res.headers.get("content-type") || "";
-      if (contentType.includes("application/json")) {
-        const data = await res.json();
-        if (res.ok && data.success) {
-          const log = createAuditLog("PASSWORD_RESET", normalizedEmail, undefined, "Senha redefinida com sucesso via backend OTP");
-          const logs = getFromStorage<SecurityAuditRecord[]>("ism_audit_logs", []);
-          logs.unshift(log);
-          saveToStorage("ism_audit_logs", logs.slice(0, 100));
+      resetToken = sessionStorage.getItem(`ism_reset_token_${normalizedEmail}`) || "";
+    } catch {}
 
-          // Atualizar no storage local também para consistência
-          const securePassword = await hashPassword(newPassword);
-          const localUsers = getFromStorage<UserRecord[]>("ism_users", EMPTY_USERS);
-          const idx = localUsers.findIndex(u => u.email.toLowerCase() === normalizedEmail);
-          if (idx >= 0) {
-            localUsers[idx].password = securePassword;
-            saveToStorage("ism_users", localUsers);
+    const endpointsToTry = ["/api/auth/reset-password"];
+    if (apiBase && !endpointsToTry.includes(`${apiBase}/api/auth/reset-password`)) {
+      endpointsToTry.push(`${apiBase}/api/auth/reset-password`);
+    }
+
+    // 1. Tentar validar via Vercel Serverless Function ou servidor backend
+    for (const endpoint of endpointsToTry) {
+      try {
+        const res = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email: normalizedEmail,
+            code: cleanCode,
+            newPassword,
+            resetToken
+          })
+        });
+        const contentType = res.headers.get("content-type") || "";
+        if (contentType.includes("application/json")) {
+          const data = await res.json();
+          if (res.ok && data.success) {
+            try {
+              sessionStorage.removeItem(`ism_reset_token_${normalizedEmail}`);
+            } catch {}
+
+            const log = createAuditLog("PASSWORD_RESET", normalizedEmail, undefined, "Senha redefinida com sucesso via OTP");
+            const logs = getFromStorage<SecurityAuditRecord[]>("ism_audit_logs", []);
+            logs.unshift(log);
+            saveToStorage("ism_audit_logs", logs.slice(0, 100));
+
+            const securePassword = await hashPassword(newPassword);
+
+            // Sincronizar atualização de senha também via cliente Supabase e LocalStorage
+            if (isSupabaseConfigured() && supabase) {
+              try {
+                await supabase
+                  .from("users")
+                  .update({
+                    password: securePassword,
+                    last_password_change: new Date().toISOString()
+                  })
+                  .ilike("email", normalizedEmail);
+              } catch {}
+            }
+
+            const localUsers = getFromStorage<UserRecord[]>("ism_users", EMPTY_USERS);
+            const idx = localUsers.findIndex(u => (u.email || "").trim().toLowerCase() === normalizedEmail);
+            if (idx >= 0) {
+              localUsers[idx].password = securePassword;
+              saveToStorage("ism_users", localUsers);
+            }
+
+            return { success: true, message: data.message || "Senha redefinida com sucesso!" };
+          } else if (!res.ok && data.message) {
+            return { success: false, message: data.message };
           }
-
-          return { success: true, message: data.message || "Senha redefinida com sucesso!" };
-        } else if (!res.ok && data.message) {
-          return { success: false, message: data.message };
         }
+      } catch (e) {
+        console.info(`[dataService] Endpoint ${endpoint} não acessível:`, e);
       }
-    } catch (e) {
-      console.info("[dataService] Backend local não acessível. Validando diretamente via Supabase/Local:", e);
     }
 
     // 2. Validação direta via Supabase ou Local Storage (contingência)
