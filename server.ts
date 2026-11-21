@@ -1131,29 +1131,30 @@ async function startServer() {
     const incomingHelmetId = rawHelmetId === "HELM-001" && incomingMac ? "" : rawHelmetId;
     const incomingSerial = rawSerial === "CAP-2026-ESP01" && incomingMac ? "" : rawSerial;
     const incomingEmpId = (dados.employeeId || dados.operadorId || "").trim();
-    const incomingIp = (dados.ip || clientIp || "").trim();
-    const deviceKey = (incomingMac || incomingIp || incomingHelmetId || incomingEmpId || "ESP-NODE").toUpperCase();
+    const incomingIp = (dados.ip || clientIp || "").replace(/^::ffff:/, "").trim();
+    // Atrela primariamente ao IP do ESP32 para distinguir com precisão cada placa na rede
+    const deviceKey = (incomingIp || incomingMac || incomingHelmetId || incomingEmpId || "ESP-NODE").toUpperCase();
     const now = Date.now();
 
     const isBoundToAnotherEsp = (e: Employee): boolean => {
-      const recentlyOnline = e.status !== "OFFLINE" && e.lastSeen > 0 && now - e.lastSeen < 30000;
+      const recentlyOnline = e.status !== "OFFLINE" && e.lastSeen > 0 && now - e.lastSeen < 15000;
       if (!recentlyOnline || !e.telemetry) return false;
-      const exMac = (e.telemetry.macAddress || "").trim().toUpperCase();
       const exIp = (e.telemetry.ip || "").trim();
+      const exMac = (e.telemetry.macAddress || "").trim().toUpperCase();
       const exDev = (e.telemetry.deviceId || "").trim().toUpperCase();
-      if (incomingMac && exMac && exMac !== incomingMac) return true;
-      if (!incomingMac && incomingIp && exIp && exIp !== incomingIp) return true;
+      if (incomingIp && exIp && exIp !== incomingIp) return true;
+      if (!incomingIp && incomingMac && exMac && exMac !== incomingMac) return true;
       if (deviceKey && exDev && exDev !== deviceKey) return true;
       return false;
     };
 
-    // 1. Verifica se algum operador já está ativamente vinculado a ESTE EXATO ESP32 (MAC / deviceKey / IP)
-    if (incomingMac || incomingIp) {
+    // 1. Verifica se algum operador já está ativamente vinculado a ESTE EXATO IP do ESP32
+    if (incomingIp || incomingMac) {
       const byActiveIdx = employees.findIndex(
         e =>
-          (incomingMac && (e.telemetry?.macAddress || "").toUpperCase() === incomingMac) ||
+          (incomingIp && e.telemetry?.ip === incomingIp) ||
           (deviceKey && (e.telemetry?.deviceId || "").toUpperCase() === deviceKey) ||
-          (!incomingMac && incomingIp && e.telemetry?.ip === incomingIp)
+          (!incomingIp && incomingMac && (e.telemetry?.macAddress || "").toUpperCase() === incomingMac)
       );
       if (byActiveIdx !== -1) {
         const linkedH = helmets.find(h => h.id === employees[byActiveIdx].assignedHelmetId || h.assignedEmployeeId === employees[byActiveIdx].id);
@@ -1401,17 +1402,31 @@ async function startServer() {
   });
 
   app.get(["/api/dados", "/api/esp/dados"], (_req, res) => {
-    if (!latestESP32Data && activeEspDevices.size === 0) {
-      return res.status(404).json({
-        sucesso: false,
-        mensagem: "Ainda não existem dados do ESP32."
+    const now = Date.now();
+    for (const [k, v] of activeEspDevices.entries()) {
+      const updatedMs = new Date(v.updatedAt).getTime();
+      if (isNaN(updatedMs) || now - updatedMs > 15000) {
+        activeEspDevices.delete(k);
+      }
+    }
+    const devicesList = Array.from(activeEspDevices.values())
+      .map(d => d.data)
+      .sort((a, b) => String(a.ip || "").localeCompare(String(b.ip || ""), undefined, { numeric: true }));
+
+    if (devicesList.length === 0) {
+      return res.status(200).json({
+        sucesso: true,
+        devices: [],
+        activeDevicesCount: 0,
+        signalsToday: signalsReceivedToday,
+        mensagem: "Nenhum ESP32 transmitindo no momento."
       });
     }
-    const devicesList = Array.from(activeEspDevices.values()).map(d => d.data);
     res.json({
-      ...latestESP32Data,
+      ...devicesList[devicesList.length - 1],
       devices: devicesList,
-      activeDevicesCount: devicesList.length
+      activeDevicesCount: devicesList.length,
+      signalsToday: signalsReceivedToday
     });
   });
 
@@ -1621,7 +1636,7 @@ async function startServer() {
       ips.forEach(ip => {
         console.log(`  - [${ip.name}] http://${ip.address}:${PORT}`);
       });
-      console.log("\n-> Configure no ESP32 (Codigo_Teste_API.ino):");
+      console.log("\n-> Configure no ESP32 (ESP_Melhorado.ino):");
       ips.forEach(ip => {
         console.log(`   const char* apiURL = "http://${ip.address}:${PORT}/api/dados";`);
       });

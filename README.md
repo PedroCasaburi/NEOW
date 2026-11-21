@@ -248,8 +248,8 @@ O sistema sincroniza automaticamente:
 │   ├── App.tsx              # Roteamento principal + WebSocket
 │   ├── main.tsx             # Entry point React
 │   └── index.css            # Estilos globais (Tailwind v4 + Inter)
-├── esp32/                   # Firmware dos capacetes
-├── api-sensores-local/      # API local auxiliar
+├── ESP_Melhorado.ino        # Firmware único oficial dos capacetes ESP32
+├── api-sensores-local/      # API local auxiliar (gateway de sensores por IP)
 ├── server.ts                # Backend Node.js (WebSocket + REST + OTP)
 ├── supabase_schema.sql      # Schema completo do banco de dados
 ├── vercel.json              # Configuração de deploy + security headers

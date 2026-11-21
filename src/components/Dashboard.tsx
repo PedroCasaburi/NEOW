@@ -94,8 +94,13 @@ export default function Dashboard({
     return () => unsubscribe();
   }, []);
 
-  // Lista de todos os dispositivos ESP32 / operadores transmitindo ativamente
-  const activeEspStreams = employees.filter((e) => e.status !== "OFFLINE");
+  // Lista de todos os dispositivos ESP32 transmitindo ativamente, ordenada de forma fixa pelo IP do ESP32
+  // (Caixa #1 à Esquerda = menor IP; Caixa #2 à Direita = próximo IP)
+  const activeEspStreams = employees
+    .filter((e) => e.status !== "OFFLINE")
+    .sort((a, b) =>
+      String(a.telemetry?.ip || a.id).localeCompare(String(b.telemetry?.ip || b.id), undefined, { numeric: true })
+    );
 
   // Função inteligente para resolver o capacete correspondente de cada operador
   const resolveHelmetForOperator = (emp: Employee): Helmet | undefined => {
@@ -438,9 +443,16 @@ export default function Dashboard({
               <h3 className="text-sm font-bold text-zinc-400 uppercase tracking-wider group-hover:text-white transition-colors">
                 Capacetes Ativos
               </h3>
+              <span className="text-[10px] text-zinc-500 font-mono">
+                {activeEspStreams.length === 0
+                  ? "Nenhum ESP32 enviando"
+                  : activeEspStreams.length === 1
+                  ? "1 ESP32 transmitindo"
+                  : `${activeEspStreams.length} ESP32s simultâneos`}
+              </span>
             </div>
-            <div className="text-4xl font-bold text-white">
-              <span className="text-green-500 mr-1">+</span>{stats.activeHelmets}
+            <div className={`text-4xl font-bold font-mono ${activeEspStreams.length > 0 ? "text-green-400" : "text-zinc-500"}`}>
+              {activeEspStreams.length}
             </div>
           </div>
 
@@ -592,8 +604,16 @@ export default function Dashboard({
                           }`}>
                             <Cpu className="w-5 h-5" />
                             <div className="leading-tight">
-                              <span className="text-[9px] font-mono uppercase tracking-widest block text-zinc-400">Dispositivo Ativo</span>
-                              <span className="text-xs font-mono font-extrabold">CAIXA ESP32 #{streamIndex + 1}</span>
+                              <span className="text-[9px] font-mono uppercase tracking-widest block text-zinc-400">
+                                {activeEspStreams.length >= 2
+                                  ? streamIndex % 2 === 0
+                                    ? "Painel Esquerdo • IP Fixo"
+                                    : "Painel Direito • IP Fixo"
+                                  : "Dispositivo Ativo • IP Fixo"}
+                              </span>
+                              <span className="text-xs font-mono font-extrabold">
+                                CAIXA ESP32 #{streamIndex + 1} • IP: {telemetry?.ip || "Direto"}
+                              </span>
                             </div>
                           </div>
 

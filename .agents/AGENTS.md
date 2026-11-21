@@ -9,7 +9,7 @@ Este é o repositório do **Industrial Safety Monitor** (TCC — PedroCasaburi/N
 - **Banco de Dados**: Supabase (PostgreSQL) — `bnvamkncugxbmfuacwlb.supabase.co`
 - **Email Transacional**: Resend API (OTP de recuperação de senha)
 - **Deploy**: Vercel (frontend estático via `dist/`)
-- **Hardware**: ESP32 + Arduino IDE (firmware em `Codigo_Funcional_ESP_Vercel3_0.ino`)
+- **Hardware**: ESP32 + Arduino IDE (firmware único oficial em `ESP_Melhorado.ino`)
 
 ## Regras de Desenvolvimento
 

@@ -91,7 +91,7 @@ flowchart TB
 ## 3. Detalhamento de Cada Camada Distribuída
 
 ### 3.1. Camada de Borda IoT (Capacete Inteligente)
-- **Firmware:** `Codigo_Funcional_ESP_Vercel3_0.ino` compilado via Arduino IDE / ESP32 Core.
+- **Firmware Único Oficial:** `ESP_Melhorado.ino` compilado via Arduino IDE / ESP32 Core.
 - **Hardware Utilizado:**
   - Microcontrolador: ESP32 dual-core 240 MHz com Wi-Fi 802.11 b/g/n embutido.
   - Sensor Inercial: Adafruit MPU6050 (Acelerômetro triaxial ±16G e Giroscópio ±2000°/s via barramento I2C, pinos SDA=21, SCL=22).

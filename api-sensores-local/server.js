@@ -13,29 +13,51 @@ app.use(cors());
 app.use(express.json({ limit: '1mb' }));
 
 // ============================================================
-// ESTADO ATUAL DOS DISPOSITIVOS ESP32 (MULTI-ESP32 SIMULTÂNEOS)
+// ESTADO ATUAL DOS DISPOSITIVOS ESP32 (MULTI-ESP32 ATRELADO AO IP)
 // ============================================================
 let dadosESP32 = null;
 let ultimaAtualizacao = null;
+let sinaisRecebidosHoje = 0;
+let emergenciasHoje = 0;
 const dispositivosESP32 = new Map();
+const EXPIRACAO_ESP_MS = 15000; // 15 segundos sem enviar pacotes = desconectado
 
+// Prioriza o IP real enviado pelo ESP32 no JSON (WiFi.localIP()) para distinguir cada placa
 function ResolverChaveDispositivo(body, reqIp) {
+  const ip = (body?.ip || '').trim();
   const mac = (body?.macAddress || body?.mac || '').trim().toUpperCase();
-  const ip = (body?.ip || reqIp || '').trim();
-  const helmetId = (body?.helmetId || body?.serialNumber || '').trim();
-  return mac || ip || helmetId || 'ESP32-DEFAULT';
+  const fallbackIp = (reqIp || '').replace(/^::ffff:/, '').trim();
+  return ip || mac || fallbackIp || 'ESP32-DEFAULT';
+}
+
+function LimparDispositivosExpirados() {
+  const agora = Date.now();
+  for (const [chave, disp] of dispositivosESP32.entries()) {
+    if (agora - (disp.timestampMs || 0) > EXPIRACAO_ESP_MS) {
+      dispositivosESP32.delete(chave);
+    }
+  }
+}
+
+function ObterListaOrdenadaPorIp() {
+  LimparDispositivosExpirados();
+  return Array.from(dispositivosESP32.values()).sort((a, b) =>
+    String(a.ip || a.deviceKey || '').localeCompare(String(b.ip || b.deviceKey || ''), undefined, { numeric: true })
+  );
 }
 
 // ============================================================
 // ROTA RAIZ
 // ============================================================
 app.get('/', (req, res) => {
+  const ativos = ObterListaOrdenadaPorIp();
   res.json({
-    status: 'API ESP32 funcionando (Suporte Multi-ESP32)',
+    status: 'API ESP32 funcionando (Suporte Multi-ESP32 por IP)',
     endpointRecebimento: 'POST /api/dados',
     endpointConsulta: 'GET /api/dados',
+    endpointStats: 'GET /api/stats',
     endpointStatus: 'GET /api/status',
-    dispositivosAtivos: dispositivosESP32.size,
+    dispositivosAtivos: ativos.length,
     ultimaAtualizacao
   });
 });
@@ -44,28 +66,37 @@ app.get('/', (req, res) => {
 // RECEBER DADOS DO ESP32 (ROTA EXCLUSIVA DE SENSORES /api/dados e /api/esp/dados)
 // ============================================================
 app.post(['/api/dados', '/api/esp/dados'], (req, res) => {
-  const agoraIso = new Date().toISOString();
-  const chave = ResolverChaveDispositivo(req.body, req.ip);
+  const agoraMs = Date.now();
+  const agoraIso = new Date(agoraMs).toISOString();
+  const chaveIp = ResolverChaveDispositivo(req.body, req.ip);
   const payloadComMetadados = {
     ...req.body,
-    deviceKey: chave,
-    receivedAt: agoraIso
+    ip: (req.body?.ip || chaveIp).trim(),
+    deviceKey: chaveIp,
+    receivedAt: agoraIso,
+    timestampMs: agoraMs
   };
+
+  sinaisRecebidosHoje++;
+  if (req.body?.impacto === true || req.body?.impacto === 'true' || Number(req.body?.pontuacao) >= 60) {
+    emergenciasHoje++;
+  }
 
   dadosESP32 = payloadComMetadados;
   ultimaAtualizacao = agoraIso;
-  dispositivosESP32.set(chave, payloadComMetadados);
+  dispositivosESP32.set(chaveIp, payloadComMetadados);
+  const ativos = ObterListaOrdenadaPorIp();
 
   console.log('\n========================================');
-  console.log(`DADOS RECEBIDOS DO ESP32 [${chave}] (${dispositivosESP32.size} ativo(s))`);
+  console.log(`DADOS RECEBIDOS DO ESP32 [IP: ${chaveIp}] (${ativos.length} ativo(s))`);
   console.log('========================================');
   console.log(JSON.stringify(payloadComMetadados, null, 2));
   console.log('========================================\n');
 
   res.status(200).json({
     sucesso: true,
-    dispositivo: chave,
-    dispositivosAtivos: dispositivosESP32.size,
+    dispositivo: chaveIp,
+    dispositivosAtivos: ativos.length,
     mensagem: 'Dados recebidos com sucesso.'
   });
 });
@@ -74,18 +105,39 @@ app.post(['/api/dados', '/api/esp/dados'], (req, res) => {
 // CONSULTAR DADOS DOS ESP32 (ROTA EXCLUSIVA DE SENSORES)
 // ============================================================
 app.get(['/api/dados', '/api/esp/dados'], (req, res) => {
-  if (dadosESP32 === null && dispositivosESP32.size === 0) {
-    return res.status(404).json({
-      sucesso: false,
-      mensagem: 'Ainda não existem dados do ESP32.'
+  const devicesList = ObterListaOrdenadaPorIp();
+  if (devicesList.length === 0) {
+    return res.status(200).json({
+      sucesso: true,
+      devices: [],
+      activeDevicesCount: 0,
+      signalsToday: sinaisRecebidosHoje,
+      mensagem: 'Nenhum ESP32 transmitindo no momento.'
     });
   }
 
-  const devicesList = Array.from(dispositivosESP32.values());
   res.json({
-    ...dadosESP32,
+    ...devicesList[devicesList.length - 1],
     devices: devicesList,
-    activeDevicesCount: devicesList.length
+    activeDevicesCount: devicesList.length,
+    signalsToday: sinaisRecebidosHoje
+  });
+});
+
+// ============================================================
+// ESTATÍSTICAS DOS SENSORES (/api/stats)
+// ============================================================
+app.get('/api/stats', (req, res) => {
+  const devicesList = ObterListaOrdenadaPorIp();
+  const emEmergencia = devicesList.some(
+    d => d.impacto === true || d.impacto === 'true' || Number(d.pontuacao) >= 60
+  );
+  res.json({
+    signalsToday: sinaisRecebidosHoje,
+    emergenciesToday: emergenciasHoje,
+    activeHelmets: devicesList.length,
+    disconnectedHelmets: 0,
+    systemStatus: emEmergencia ? 'EMERGENCY' : 'NOMINAL'
   });
 });
 

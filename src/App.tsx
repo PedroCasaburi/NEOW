@@ -81,6 +81,13 @@ export default function App() {
   const ws = useRef<WebSocket | null>(null);
   const lastActivityTouchRef = useRef<number>(0);
 
+  // Registro autoritativo em tempo real dos ESP32 ativos, indexado estritamente pelo IP do ESP32.
+  // Garante que: 0 ESPs = 0 ativos; 1 ESP (IP A) = 1 ativo; 2 ESPs (IP A e IP B) = 2 ativos (Esquerda = IP menor, Direita = IP maior).
+  const activeEspByIpRef = useRef<globalThis.Map<string, { ipKey: string; dados: any; lastReceivedAt: number }>>(new globalThis.Map());
+  const ipToEmployeeIdRef = useRef<globalThis.Map<string, string>>(new globalThis.Map());
+  const baseEmployeesRef = useRef<Employee[]>([]);
+  const helmetsRef = useRef<Helmet[]>([]);
+
   // Função auxiliar para encerrar sessão com motivo opcional de segurança/inatividade
   const forceLogoutWithReason = useCallback((reason?: string) => {
     dataService.clearSession(reason || "Logout do usuário");
@@ -232,6 +239,228 @@ export default function App() {
     };
   }, [isAuthenticated, userRole, forceLogoutWithReason]);
 
+  // Compara dois endereços IPv4 numericamente para manter ordem fixa (Esquerda = IP #1, Direita = IP #2)
+  const compareIpAddresses = useCallback((ipA: string, ipB: string): number => {
+    const partsA = (ipA || "").split(".").map((n) => parseInt(n, 10));
+    const partsB = (ipB || "").split(".").map((n) => parseInt(n, 10));
+    if (partsA.length === 4 && partsB.length === 4 && partsA.every((n) => !isNaN(n)) && partsB.every((n) => !isNaN(n))) {
+      for (let i = 0; i < 4; i++) {
+        if (partsA[i] !== partsB[i]) return partsA[i] - partsB[i];
+      }
+      return 0;
+    }
+    return (ipA || "").localeCompare(ipB || "", undefined, { numeric: true });
+  }, []);
+
+  // Reconcilia a lista de funcionários do banco com os ESP32 que estão REALMENTE enviando pacotes agora (por IP)
+  const syncActiveEspsToState = useCallback(() => {
+    const now = Date.now();
+    const ESP_TTL_MS = 15000; // 15 segundos sem pacotes = ESP32 desligado/desconectado
+
+    // 1. Remove qualquer IP de ESP32 que parou de enviar pacotes há mais de 15 segundos
+    for (const [ipKey, entry] of activeEspByIpRef.current.entries()) {
+      if (now - entry.lastReceivedAt > ESP_TTL_MS) {
+        activeEspByIpRef.current.delete(ipKey);
+      }
+    }
+
+    // 2. Ordena todos os ESP32 ativos pelo endereço IP (ordem determinística: Esquerda = IP menor, Direita = IP maior)
+    const activeEntries = Array.from(activeEspByIpRef.current.values()).sort((a, b) =>
+      compareIpAddresses(a.ipKey, b.ipKey)
+    );
+
+    const currentHelmets = helmetsRef.current;
+    const dbEmployees = baseEmployeesRef.current.map((emp) => {
+      const linkedHelmet = currentHelmets.find(
+        (h) => h.id === emp.assignedHelmetId || h.assignedEmployeeId === emp.id
+      );
+      return {
+        ...emp,
+        assignedHelmetId: emp.assignedHelmetId || linkedHelmet?.id || null,
+        assignedHelmetSerial: emp.assignedHelmetSerial || linkedHelmet?.serialNumber || null,
+        // Por padrão, todo operador começa OFFLINE e só fica ONLINE se o IP do seu ESP32 estiver transmitindo agora
+        status: "OFFLINE" as Employee["status"],
+        telemetry: undefined
+      };
+    });
+
+    const usedEmployeeIds = new Set<string>();
+    const activeResultEmployees: Employee[] = [];
+
+    // Limpa vínculos de IPs que não estão mais ativos
+    const activeIpSet = new Set(activeEntries.map((e) => e.ipKey));
+    for (const [boundIp] of ipToEmployeeIdRef.current.entries()) {
+      if (!activeIpSet.has(boundIp)) {
+        ipToEmployeeIdRef.current.delete(boundIp);
+      }
+    }
+
+    // Reserva previamente os funcionários que já possuem vínculo fixo com um IP ativo
+    for (const entry of activeEntries) {
+      const lockedEmpId = ipToEmployeeIdRef.current.get(entry.ipKey);
+      if (lockedEmpId && dbEmployees.some((e) => e.id === lockedEmpId)) {
+        usedEmployeeIds.add(lockedEmpId);
+      }
+    }
+
+    // 3. Para cada ESP32 ativo (ordenado por IP), vincula ao funcionário/capacete correspondente ou cria caixa dedicada para aquele IP
+    for (let idx = 0; idx < activeEntries.length; idx++) {
+      const { ipKey, dados, lastReceivedAt } = activeEntries[idx];
+      const payloadMac = (dados.macAddress || dados.mac || "").trim().toUpperCase();
+      const payloadEmpId = (dados.employeeId || dados.operatorId || "").trim();
+      const rawHelmetId = (dados.helmetId || dados.capaceteId || "").trim();
+      const rawSerial = (dados.serialNumber || dados.helmetSerial || "").trim();
+      const payloadHelmetId = rawHelmetId === "HELM-001" ? "" : rawHelmetId;
+      const payloadSerial = rawSerial === "CAP-2026-ESP01" ? "" : rawSerial;
+
+      let targetEmp: Employee | undefined;
+
+      // A) Verifica se este IP já está travado em um funcionário específico
+      const lockedEmpId = ipToEmployeeIdRef.current.get(ipKey);
+      if (lockedEmpId) {
+        targetEmp = dbEmployees.find((e) => e.id === lockedEmpId);
+      }
+
+      // B) Verifica pelo capacete cadastrado (MAC ou ID/Serial) se o funcionário 1:1 estiver livre
+      const matchedHelmet = currentHelmets.find((h) => {
+        if (payloadMac && (h.macAddress || "").trim().toUpperCase() === payloadMac) return true;
+        if (payloadHelmetId && h.id.toLowerCase() === payloadHelmetId.toLowerCase()) return true;
+        if (payloadSerial && h.serialNumber.toLowerCase() === payloadSerial.toLowerCase()) return true;
+        return false;
+      });
+
+      if (!targetEmp && matchedHelmet) {
+        const candidate = dbEmployees.find(
+          (e) =>
+            !usedEmployeeIds.has(e.id) &&
+            (e.assignedHelmetId === matchedHelmet.id || e.id === matchedHelmet.assignedEmployeeId)
+        );
+        if (candidate) {
+          targetEmp = candidate;
+          usedEmployeeIds.add(candidate.id);
+          ipToEmployeeIdRef.current.set(ipKey, candidate.id);
+        }
+      }
+
+      // C) Verifica por employeeId explícito
+      if (!targetEmp && payloadEmpId) {
+        const candidate = dbEmployees.find(
+          (e) => !usedEmployeeIds.has(e.id) && e.id.toLowerCase() === payloadEmpId.toLowerCase()
+        );
+        if (candidate) {
+          targetEmp = candidate;
+          usedEmployeeIds.add(candidate.id);
+          ipToEmployeeIdRef.current.set(ipKey, candidate.id);
+        }
+      }
+
+      // D) Aloca ao próximo funcionário real cadastrado que ainda não esteja vinculado a outro IP ativo
+      if (!targetEmp) {
+        const candidate = dbEmployees.find((e) => !usedEmployeeIds.has(e.id));
+        if (candidate) {
+          targetEmp = candidate;
+          usedEmployeeIds.add(candidate.id);
+          ipToEmployeeIdRef.current.set(ipKey, candidate.id);
+        }
+      }
+
+      const isImpact =
+        dados.impacto === true || dados.impacto === "true" || Number(dados.pontuacao) >= 60;
+      const latVal =
+        typeof dados.latitude === "number" ? dados.latitude : parseFloat(dados.latitude);
+      const lngVal =
+        typeof dados.longitude === "number" ? dados.longitude : parseFloat(dados.longitude);
+      const hasValidGps =
+        (dados.gpsValido === true || dados.gpsValido === "true") &&
+        !isNaN(latVal) &&
+        !isNaN(lngVal) &&
+        (latVal !== 0 || lngVal !== 0);
+
+      const empHelmet = targetEmp
+        ? currentHelmets.find((h) => h.id === targetEmp!.assignedHelmetId || h.assignedEmployeeId === targetEmp!.id)
+        : undefined;
+      const effectiveHelmet = matchedHelmet || empHelmet;
+      const ipLastOctet = ipKey.split(".").pop() || String(idx + 1);
+
+      const resolvedHelmetId =
+        effectiveHelmet?.id ||
+        targetEmp?.assignedHelmetId ||
+        payloadHelmetId ||
+        `ESP-IP-${ipLastOctet}`;
+
+      const resolvedHelmetSerial =
+        effectiveHelmet?.serialNumber ||
+        targetEmp?.assignedHelmetSerial ||
+        payloadSerial ||
+        `CAP-IP-${ipLastOctet}`;
+
+      const resolvedMac = payloadMac || effectiveHelmet?.macAddress || "";
+
+      const builtTelemetry = {
+        aceleracao: Number(dados.aceleracao) || 0,
+        aceleracaoG: Number(dados.aceleracaoG) || 0,
+        picoAceleracaoG: Number(dados.picoAceleracaoG) || Number(dados.picoG) || 0,
+        picoG: Number(dados.picoG) || Number(dados.picoAceleracaoG) || 0,
+        giroscopioGraus: Number(dados.giroscopioGraus) || 0,
+        pontuacao: Number(dados.pontuacao) || 0,
+        pontosMPU: Number(dados.pontosMPU) || 0,
+        pontosVibracao: Number(dados.pontosVibracao) || 0,
+        pontosSom: Number(dados.pontosSom) || 0,
+        vibracao: dados.vibracao === true || dados.vibracao === "true",
+        som: dados.som === true || dados.som === "true",
+        wifi: dados.wifi || "CONECTADO",
+        ip: ipKey,
+        macAddress: resolvedMac,
+        helmetId: resolvedHelmetId,
+        helmetSerial: resolvedHelmetSerial,
+        deviceId: ipKey,
+        satelites: Number(dados.satelites) || 0,
+        altitude: Number(dados.altitude) || 0,
+        hdop: Number(dados.hdop) || 0,
+        gpsValido: dados.gpsValido === true || dados.gpsValido === "true",
+        mapsUrl: dados.mapsUrl || ""
+      };
+
+      if (targetEmp) {
+        activeResultEmployees.push({
+          ...targetEmp,
+          assignedHelmetId: targetEmp.assignedHelmetId || effectiveHelmet?.id || resolvedHelmetId,
+          assignedHelmetSerial: targetEmp.assignedHelmetSerial || effectiveHelmet?.serialNumber || resolvedHelmetSerial,
+          status: isImpact ? "EMERGENCY" : "ONLINE",
+          lat: hasValidGps ? latVal : targetEmp.lat || userLocation?.[0] || -23.5505,
+          lng: hasValidGps ? lngVal : targetEmp.lng || userLocation?.[1] || -46.6333,
+          lastSeen: lastReceivedAt,
+          battery: effectiveHelmet?.battery ?? targetEmp.battery ?? 100,
+          telemetry: builtTelemetry
+        });
+      } else {
+        // Cria uma caixa dedicada exclusiva atrelada ao IP deste ESP32 quando há mais ESP32 transmitindo do que funcionários cadastrados
+        const dynamicId = `ESP-IP-${ipKey.replace(/[^a-zA-Z0-9]/g, "-")}`;
+        ipToEmployeeIdRef.current.set(ipKey, dynamicId);
+        activeResultEmployees.push({
+          id: dynamicId,
+          name: dados.employeeName || `Operador ESP32 #${idx + 1} (IP ${ipKey})`,
+          roleFunction: "Operador Monitorado em Tempo Real (ESP32)",
+          department: "Telemetria em Campo",
+          status: isImpact ? "EMERGENCY" : "ONLINE",
+          lat: hasValidGps ? latVal : userLocation?.[0] ?? -23.5505,
+          lng: hasValidGps ? lngVal : userLocation?.[1] ?? -46.6333,
+          lastSeen: lastReceivedAt,
+          battery: effectiveHelmet?.battery ?? 100,
+          assignedHelmetId: resolvedHelmetId,
+          assignedHelmetSerial: resolvedHelmetSerial,
+          telemetry: builtTelemetry
+        });
+      }
+    }
+
+    // 4. Adiciona os funcionários cadastrados que estão OFFLINE (sem ESP32 transmitindo para eles no momento)
+    const activeIds = new Set(activeResultEmployees.map((e) => e.id));
+    const offlineEmployees = dbEmployees.filter((e) => !activeIds.has(e.id));
+
+    setEmployees([...activeResultEmployees, ...offlineEmployees]);
+  }, [compareIpAddresses, userLocation]);
+
   // Função para carregar funcionários e capacetes reais do Supabase (sem SEED DATA)
   const reloadEmployeesAndHelmets = useCallback(async () => {
     const [initialEmps, initialHelmets] = await Promise.all([
@@ -239,51 +468,35 @@ export default function App() {
       dataService.getHelmets()
     ]);
 
+    helmetsRef.current = initialHelmets || [];
+    baseEmployeesRef.current = initialEmps || [];
     setHelmets(initialHelmets || []);
-    setEmployees((prev) => {
-      // Preserva telemetria em tempo real já recebida de ESP32 ativos ao recarregar metadados do banco
-      const merged = (initialEmps || []).map((emp) => {
-        const existing = prev.find((p) => p.id === emp.id);
-        const linkedHelmet = (initialHelmets || []).find(
-          (h) => h.id === emp.assignedHelmetId || h.assignedEmployeeId === emp.id
-        );
-        return {
-          ...emp,
-          assignedHelmetId: emp.assignedHelmetId || linkedHelmet?.id,
-          assignedHelmetSerial: emp.assignedHelmetSerial || linkedHelmet?.serialNumber,
-          status: existing && existing.status !== "OFFLINE" ? existing.status : emp.status,
-          telemetry: existing?.telemetry || emp.telemetry
-        };
-      });
-
-      // Mantém eventuais dispositivos ESP32 autodetectados em execução que ainda não foram salvos na tabela employees
-      const dynamicDevices = prev.filter(
-        (p) => p.status !== "OFFLINE" && !merged.some((m) => m.id === p.id)
-      );
-      return [...merged, ...dynamicDevices];
-    });
-  }, []);
+    syncActiveEspsToState();
+  }, [syncActiveEspsToState]);
 
   // Carrega lista inicial de funcionários e capacetes do dataService (Supabase)
   useEffect(() => {
     reloadEmployeesAndHelmets();
   }, [reloadEmployeesAndHelmets]);
 
-  // Atualiza contadores reais de capacetes ativos e desconectados sempre que employees ou helmets mudam
+  // Atualiza contadores reais de capacetes ativos (0 = 0, 1 = 1, 2 = 2) baseados estritamente nos ESP32 transmitindo
   useEffect(() => {
     const activeCount = employees.filter((e) => e.status !== "OFFLINE").length;
-    const totalRegisteredHelmets = Math.max(helmets.length, employees.length);
-    const disconnectedCount = Math.max(0, totalRegisteredHelmets - activeCount);
+    const disconnectedCount = Math.max(0, helmets.length - activeCount);
+    const hasEmergency = employees.some((e) => e.status === "EMERGENCY");
 
     setStats((prev) => ({
       ...prev,
       activeHelmets: activeCount,
-      disconnectedHelmets: disconnectedCount
+      disconnectedHelmets: disconnectedCount,
+      systemStatus: hasEmergency ? "EMERGENCY" : "NOMINAL"
     }));
 
-    if (!selectedEmployeeId && employees.length > 0) {
+    if (employees.length > 0) {
       const firstOnline = employees.find((e) => e.status !== "OFFLINE");
-      setSelectedEmployeeId((firstOnline || employees[0]).id);
+      if (!selectedEmployeeId || !employees.some((e) => e.id === selectedEmployeeId)) {
+        setSelectedEmployeeId((firstOnline || employees[0]).id);
+      }
     }
   }, [employees, helmets, selectedEmployeeId]);
 
@@ -342,209 +555,44 @@ export default function App() {
     };
   }, [username, userRole, reloadEmployeesAndHelmets, forceLogoutWithReason]);
 
-  // Função inteligente para aplicar pacote de telemetria de 1, 2 ou +N ESP32 simultâneos
-  // Garantindo correlação fiel 1:1 (Funcionário <-> Capacete) e NUNCA sobrescrevendo um ESP32 ativo com outro
+  // Registra pacotes recebidos de 1, 2 ou +N ESP32 atrelando cada dispositivo ao seu endereço IP (dados.ip)
   const applyIncomingEspDevices = useCallback((rawDevices: any[]) => {
     if (!rawDevices || rawDevices.length === 0) return;
+    const now = Date.now();
+    let anyRegistered = false;
 
-    setEmployees((prevEmployees) => {
-      const updatedList = [...prevEmployees];
-      const now = Date.now();
-      const assignedIndicesInBatch = new Set<number>();
+    for (let i = 0; i < rawDevices.length; i++) {
+      const dados = rawDevices[i];
+      if (!dados || (dados.aceleracaoG === undefined && !dados.wifi && !dados.ip && !dados.macAddress)) continue;
 
-      const isBoundToAnotherActiveEsp = (
-        emp: Employee,
-        deviceKey: string,
-        payloadMac: string,
-        payloadIp: string
-      ): boolean => {
-        const isRecentlyOnline = emp.status !== "OFFLINE" && emp.lastSeen > 0 && now - emp.lastSeen < 30000;
-        if (!isRecentlyOnline || !emp.telemetry) return false;
-        const existingMac = (emp.telemetry.macAddress || "").trim().toUpperCase();
-        const existingIp = (emp.telemetry.ip || "").trim();
-        const existingDevKey = (emp.telemetry.deviceId || "").trim().toUpperCase();
+      const ipKey = (
+        dados.ip ||
+        dados.deviceKey ||
+        dados.macAddress ||
+        dados.mac ||
+        `ESP-NODE-${i + 1}`
+      )
+        .toString()
+        .trim();
 
-        if (payloadMac && existingMac && existingMac !== payloadMac) return true;
-        if (!payloadMac && payloadIp && existingIp && existingIp !== payloadIp) return true;
-        if (deviceKey && existingDevKey && existingDevKey !== deviceKey) return true;
-        return false;
-      };
+      if (!ipKey) continue;
 
-      for (let devIdx = 0; devIdx < rawDevices.length; devIdx++) {
-        const dados = rawDevices[devIdx];
-        if (!dados || (dados.aceleracaoG === undefined && !dados.wifi && !dados.ip && !dados.macAddress)) continue;
+      const packetTime = typeof dados.timestampMs === "number" && now - dados.timestampMs < 15000
+        ? dados.timestampMs
+        : now;
 
-        const payloadEmpId = (dados.employeeId || dados.operatorId || "").trim();
-        const rawHelmetId = (dados.helmetId || dados.capaceteId || "").trim();
-        const rawSerial = (dados.serialNumber || dados.helmetSerial || "").trim();
-        const payloadMac = (dados.macAddress || dados.mac || "").trim().toUpperCase();
-        const payloadIp = (dados.ip || "").trim();
+      activeEspByIpRef.current.set(ipKey, {
+        ipKey,
+        dados: { ...dados, ip: ipKey },
+        lastReceivedAt: packetTime
+      });
+      anyRegistered = true;
+    }
 
-        // Ignora IDs genéricos de firmware antigo se o MAC real estiver presente para evitar colisão entre +2 ESP32
-        const payloadHelmetId = rawHelmetId === "HELM-001" && payloadMac ? "" : rawHelmetId;
-        const payloadSerial = rawSerial === "CAP-2026-ESP01" && payloadMac ? "" : rawSerial;
-
-        const deviceKey = (
-          payloadMac ||
-          payloadIp ||
-          (dados.deviceKey ? String(dados.deviceKey).trim() : "") ||
-          payloadHelmetId ||
-          payloadEmpId ||
-          `ESP-NODE-${devIdx + 1}`
-        ).toUpperCase();
-
-        const shortHwTag = (payloadMac ? payloadMac.replace(/:/g, "").slice(-6) : payloadIp.split(".").pop() || `${devIdx + 1}`).toUpperCase();
-
-        // 1. Verifica se algum operador já está vinculado ativamente a ESTE EXATO dispositivo físico (MAC / deviceKey / IP)
-        let targetIdx = updatedList.findIndex(
-          (e, idx) =>
-            !assignedIndicesInBatch.has(idx) &&
-            ((payloadMac && (e.telemetry?.macAddress || "").toUpperCase() === payloadMac) ||
-              (deviceKey && (e.telemetry?.deviceId || "").toUpperCase() === deviceKey) ||
-              (!payloadMac && payloadIp && e.telemetry?.ip === payloadIp))
-        );
-
-        // 2. Localiza capacete 1:1 correspondente no cadastro real do banco
-        const matchedHelmet = helmets.find((h) => {
-          if (payloadMac && (h.macAddress || "").trim().toUpperCase() === payloadMac) return true;
-          if (payloadHelmetId && h.id.toLowerCase() === payloadHelmetId.toLowerCase()) return true;
-          if (payloadSerial && h.serialNumber.toLowerCase() === payloadSerial.toLowerCase()) return true;
-          return false;
-        });
-
-        // 3. Se encontrou capacete cadastrado, busca seu funcionário 1:1 (desde que não esteja ocupado por outro ESP32 físico diferente)
-        if (targetIdx === -1 && matchedHelmet) {
-          const candidateIdx = updatedList.findIndex(
-            (e, idx) =>
-              !assignedIndicesInBatch.has(idx) &&
-              (e.assignedHelmetId === matchedHelmet.id || e.id === matchedHelmet.assignedEmployeeId) &&
-              !isBoundToAnotherActiveEsp(e, deviceKey, payloadMac, payloadIp)
-          );
-          if (candidateIdx !== -1) targetIdx = candidateIdx;
-        }
-
-        // 4. Se o pacote informou employeeId explícito e livre
-        if (targetIdx === -1 && payloadEmpId) {
-          const candidateIdx = updatedList.findIndex(
-            (e, idx) =>
-              !assignedIndicesInBatch.has(idx) &&
-              e.id.toLowerCase() === payloadEmpId.toLowerCase() &&
-              !isBoundToAnotherActiveEsp(e, deviceKey, payloadMac, payloadIp)
-          );
-          if (candidateIdx !== -1) targetIdx = candidateIdx;
-        }
-
-        // 5. Se ainda não encontrou, vincula ao primeiro funcionário real disponível (que não esteja ocupado por outro ESP32 ativo)
-        if (targetIdx === -1 && updatedList.length > 0) {
-          targetIdx = updatedList.findIndex(
-            (e, idx) =>
-              !assignedIndicesInBatch.has(idx) &&
-              !isBoundToAnotherActiveEsp(e, deviceKey, payloadMac, payloadIp)
-          );
-        }
-
-        const isImpact =
-          dados.impacto === true || dados.impacto === "true" || Number(dados.pontuacao) >= 60;
-        const latVal =
-          typeof dados.latitude === "number" ? dados.latitude : parseFloat(dados.latitude);
-        const lngVal =
-          typeof dados.longitude === "number" ? dados.longitude : parseFloat(dados.longitude);
-        const hasValidGps =
-          (dados.gpsValido === true || dados.gpsValido === "true") &&
-          !isNaN(latVal) &&
-          !isNaN(lngVal) &&
-          (latVal !== 0 || lngVal !== 0);
-
-        const targetEmp = targetIdx !== -1 ? updatedList[targetIdx] : undefined;
-        const targetEmpHelmet = targetEmp
-          ? helmets.find((h) => h.id === targetEmp.assignedHelmetId || h.assignedEmployeeId === targetEmp.id)
-          : undefined;
-        const effectiveHelmet = matchedHelmet || targetEmpHelmet;
-
-        const resolvedHelmetId =
-          effectiveHelmet?.id ||
-          targetEmp?.assignedHelmetId ||
-          payloadHelmetId ||
-          `ESP-${shortHwTag}`;
-
-        const resolvedHelmetSerial =
-          effectiveHelmet?.serialNumber ||
-          targetEmp?.assignedHelmetSerial ||
-          payloadSerial ||
-          `CAP-ESP-${shortHwTag}`;
-
-        const resolvedMac = payloadMac || effectiveHelmet?.macAddress || targetEmp?.telemetry?.macAddress || "";
-
-        const builtTelemetry = {
-          aceleracao: Number(dados.aceleracao) || 0,
-          aceleracaoG: Number(dados.aceleracaoG) || 0,
-          picoAceleracaoG: Number(dados.picoAceleracaoG) || Number(dados.picoG) || 0,
-          picoG: Number(dados.picoG) || Number(dados.picoAceleracaoG) || 0,
-          giroscopioGraus: Number(dados.giroscopioGraus) || 0,
-          pontuacao: Number(dados.pontuacao) || 0,
-          pontosMPU: Number(dados.pontosMPU) || 0,
-          pontosVibracao: Number(dados.pontosVibracao) || 0,
-          pontosSom: Number(dados.pontosSom) || 0,
-          vibracao: dados.vibracao === true || dados.vibracao === "true",
-          som: dados.som === true || dados.som === "true",
-          wifi: dados.wifi || "CONECTADO",
-          ip: payloadIp || targetEmp?.telemetry?.ip || "",
-          macAddress: resolvedMac,
-          helmetId: resolvedHelmetId,
-          helmetSerial: resolvedHelmetSerial,
-          deviceId: deviceKey,
-          satelites: Number(dados.satelites) || 0,
-          altitude: Number(dados.altitude) || 0,
-          hdop: Number(dados.hdop) || 0,
-          gpsValido: dados.gpsValido === true || dados.gpsValido === "true",
-          mapsUrl: dados.mapsUrl || ""
-        };
-
-        if (targetIdx !== -1) {
-          assignedIndicesInBatch.add(targetIdx);
-          const emp = updatedList[targetIdx];
-          updatedList[targetIdx] = {
-            ...emp,
-            assignedHelmetId: emp.assignedHelmetId || effectiveHelmet?.id || resolvedHelmetId,
-            assignedHelmetSerial: emp.assignedHelmetSerial || effectiveHelmet?.serialNumber || resolvedHelmetSerial,
-            status: isImpact ? "EMERGENCY" : emp.status === "EMERGENCY" ? "EMERGENCY" : "ONLINE",
-            lat: hasValidGps ? latVal : emp.lat,
-            lng: hasValidGps ? lngVal : emp.lng,
-            lastSeen: now,
-            telemetry: {
-              ...emp.telemetry,
-              ...builtTelemetry
-            }
-          };
-        } else {
-          // Quando +2 ou mais ESP32 enviam sinal ao mesmo tempo e todos os operadores cadastrados já estão ocupados,
-          // cria uma caixa/slot dedicado exclusivo para este ESP32 em tempo real
-          const dynamicId =
-            payloadEmpId ||
-            effectiveHelmet?.assignedEmployeeId ||
-            `ESP-${shortHwTag}`;
-          const newIdx = updatedList.length;
-          assignedIndicesInBatch.add(newIdx);
-          updatedList.push({
-            id: dynamicId,
-            name: dados.employeeName || effectiveHelmet?.assignedEmployeeName || `Operador ESP32 #${newIdx + 1} (${resolvedHelmetSerial})`,
-            roleFunction: "Operador Monitorado em Tempo Real (ESP32)",
-            department: "Telemetria em Campo",
-            status: isImpact ? "EMERGENCY" : "ONLINE",
-            lat: hasValidGps ? latVal : userLocation?.[0] ?? 0,
-            lng: hasValidGps ? lngVal : userLocation?.[1] ?? 0,
-            lastSeen: now,
-            battery: effectiveHelmet?.battery ?? 100,
-            assignedHelmetId: resolvedHelmetId,
-            assignedHelmetSerial: resolvedHelmetSerial,
-            telemetry: builtTelemetry
-          });
-        }
-      }
-
-      return updatedList;
-    });
-  }, [helmets, userLocation]);
+    if (anyRegistered) {
+      syncActiveEspsToState();
+    }
+  }, [syncActiveEspsToState]);
 
   useEffect(() => {
     if (!isAuthenticated) return;
@@ -589,28 +637,28 @@ export default function App() {
             const message: WebSocketMessage = JSON.parse(event.data);
             if (message.type === "INITIAL_STATE" || message.type === "UPDATE") {
               if (Array.isArray(message.data) && message.data.length > 0) {
-                setEmployees((prev) => {
-                  const mapById = new globalThis.Map<string, Employee>();
-                  prev.forEach((p) => mapById.set(p.id, p));
-                  message.data.forEach((inc) => {
-                    const existing = mapById.get(inc.id);
-                    mapById.set(inc.id, {
-                      ...(existing || {}),
-                      ...inc,
-                      assignedHelmetId: inc.assignedHelmetId || existing?.assignedHelmetId,
-                      assignedHelmetSerial: inc.assignedHelmetSerial || existing?.assignedHelmetSerial,
-                      telemetry: inc.telemetry || existing?.telemetry
-                    });
-                  });
-                  return Array.from(mapById.values());
-                });
+                // Extrai apenas dispositivos que estão ativamente transmitindo telemetria com IP real via WebSocket
+                const livePayloads = message.data
+                  .filter((inc) => inc.status !== "OFFLINE" && inc.telemetry && inc.telemetry.ip)
+                  .map((inc) => ({
+                    ...inc.telemetry,
+                    employeeId: inc.id,
+                    employeeName: inc.name,
+                    helmetId: inc.assignedHelmetId,
+                    serialNumber: inc.assignedHelmetSerial,
+                    latitude: inc.lat,
+                    longitude: inc.lng,
+                    impacto: inc.status === "EMERGENCY"
+                  }));
+                if (livePayloads.length > 0) {
+                  applyIncomingEspDevices(livePayloads);
+                }
               }
               if (message.stats) {
                 setStats((prev) => ({
                   ...prev,
-                  signalsToday: message.stats!.signalsToday ?? prev.signalsToday,
-                  emergenciesToday: message.stats!.emergenciesToday ?? prev.emergenciesToday,
-                  systemStatus: message.stats!.systemStatus ?? prev.systemStatus
+                  signalsToday: Math.max(prev.signalsToday, message.stats!.signalsToday ?? 0),
+                  emergenciesToday: Math.max(prev.emergenciesToday, message.stats!.emergenciesToday ?? 0)
                 }));
               }
               if (message.activities && message.activities.length > 0) {
@@ -638,31 +686,45 @@ export default function App() {
 
     connectWebSocket();
 
-    // Fallback de polling HTTP dedicado ao canal do ESP32 (VITE_API_URL / ngrok)
+    // Polling HTTP dedicado ao canal do ESP32 (VITE_API_URL / ngrok) sem concorrência sobreposta
+    let isPolling = false;
     const pollingInterval = setInterval(async () => {
-      if (!isSubscribed) return;
+      if (!isSubscribed || isPolling) return;
+      isPolling = true;
       try {
         const targetUrl = espApiBaseUrl || "";
         const [dadosRes, statsRes] = await Promise.all([
           fetch(`${targetUrl}/api/dados`, {
             headers: { "ngrok-skip-browser-warning": "true" },
-            signal: AbortSignal.timeout(2000)
+            signal: AbortSignal.timeout(4000)
           }).catch(() => null),
           fetch(`${targetUrl}/api/stats`, {
             headers: { "ngrok-skip-browser-warning": "true" },
-            signal: AbortSignal.timeout(2000)
+            signal: AbortSignal.timeout(4000)
           }).catch(() => null)
         ]);
 
         if (dadosRes && dadosRes.ok) {
           const dados = await dadosRes.json();
           if (dados) {
-            if (Array.isArray(dados.devices) && dados.devices.length > 0) {
-              applyIncomingEspDevices(dados.devices);
-            } else if (dados.aceleracaoG !== undefined || dados.wifi) {
+            if (Array.isArray(dados.devices)) {
+              if (dados.devices.length > 0) {
+                applyIncomingEspDevices(dados.devices);
+              } else {
+                // Servidor informou explicitamente 0 dispositivos ativos
+                activeEspByIpRef.current.clear();
+                syncActiveEspsToState();
+              }
+            } else if (dados.aceleracaoG !== undefined || dados.wifi || dados.ip) {
               applyIncomingEspDevices([dados]);
             }
+            if (typeof dados.signalsToday === "number") {
+              setStats((prev) => ({ ...prev, signalsToday: Math.max(prev.signalsToday, dados.signalsToday) }));
+            }
           }
+        } else {
+          // Mesmo se a resposta falhar ou der 404, verifica expiração (15s) dos IPs ativos
+          syncActiveEspsToState();
         }
 
         if (statsRes && statsRes.ok) {
@@ -670,16 +732,17 @@ export default function App() {
           if (statsData && statsData.signalsToday !== undefined) {
             setStats((prev) => ({
               ...prev,
-              signalsToday: statsData.signalsToday,
-              emergenciesToday: statsData.emergenciesToday ?? prev.emergenciesToday,
-              systemStatus: statsData.systemStatus ?? prev.systemStatus
+              signalsToday: Math.max(prev.signalsToday, statsData.signalsToday),
+              emergenciesToday: Math.max(prev.emergenciesToday, statsData.emergenciesToday ?? 0)
             }));
           }
         }
       } catch {
-        // Silencioso em caso de falha transitória de rede
+        syncActiveEspsToState();
+      } finally {
+        isPolling = false;
       }
-    }, 1500);
+    }, 1200);
 
     return () => {
       isSubscribed = false;

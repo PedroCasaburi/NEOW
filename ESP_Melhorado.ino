@@ -176,7 +176,7 @@ int logCount = 0;
 // ============================================================
 
 #define MAX_TENTATIVAS 5
-#define TEMPO_BLOQUEIO 300000UL
+#define TEMPO_BLOQUEIO 900000UL
 
 struct TentativaLogin {
   IPAddress ip;
@@ -254,7 +254,7 @@ void registrarFalhaLogin(IPAddress ip) {
   Serial.println(ip);
   if (tentativas[indice].tentativas >= MAX_TENTATIVAS) {
     tentativas[indice].bloqueadoAte = millis() + TEMPO_BLOQUEIO;
-    Serial.print("IP bloqueado por 5 minutos: ");
+    Serial.print("IP bloqueado por 15 minutos: ");
     Serial.println(ip);
   }
 }
