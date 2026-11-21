@@ -2013,6 +2013,8 @@ void enviarDadosAPI() {
 
   http.begin(apiURL);
   http.addHeader("Content-Type", "application/json");
+  http.addHeader("ngrok-skip-browser-warning", "true");
+  http.addHeader("X-ESP32-MAC", WiFi.macAddress());
   http.setTimeout(2000);
 
   int codigoHTTP = http.POST(json);

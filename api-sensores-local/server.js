@@ -41,9 +41,9 @@ app.get('/', (req, res) => {
 });
 
 // ============================================================
-// RECEBER DADOS DO ESP32 (1 OU +2 ESP32 AO MESMO TEMPO)
+// RECEBER DADOS DO ESP32 (ROTA EXCLUSIVA DE SENSORES /api/dados e /api/esp/dados)
 // ============================================================
-app.post('/api/dados', (req, res) => {
+app.post(['/api/dados', '/api/esp/dados'], (req, res) => {
   const agoraIso = new Date().toISOString();
   const chave = ResolverChaveDispositivo(req.body, req.ip);
   const payloadComMetadados = {
@@ -71,9 +71,9 @@ app.post('/api/dados', (req, res) => {
 });
 
 // ============================================================
-// CONSULTAR DADOS DOS ESP32
+// CONSULTAR DADOS DOS ESP32 (ROTA EXCLUSIVA DE SENSORES)
 // ============================================================
-app.get('/api/dados', (req, res) => {
+app.get(['/api/dados', '/api/esp/dados'], (req, res) => {
   if (dadosESP32 === null && dispositivosESP32.size === 0) {
     return res.status(404).json({
       sucesso: false,

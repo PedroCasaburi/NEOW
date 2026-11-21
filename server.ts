@@ -281,15 +281,25 @@ let ultimaAtualizacao: string | null = null;
 let signalsReceivedToday = 0;
 let emergenciesCountToday = 0;
 const connectedEspIds = new Set<string>();
-let recentActivities: RecentActivity[] = [
-  {
-    id: "init-1",
-    title: "Sistema Inicializado",
-    description: "Servidor de monitoramento industrial ativo e sincronizado ao Supabase",
-    timestamp: Date.now(),
-    type: "INFO"
-  }
-];
+let recentActivities: RecentActivity[] = [];
+
+const SEED_HELMET_SERIALS_SERVER = new Set(["CAP-2026-ESP01", "CAP-2026-ESP02", "CAP-2026-ESP03", "CAP-2026-ESP04"]);
+const SEED_HELMET_MACS_SERVER = new Set(["24:6F:28:B4:7E:10", "24:6F:28:B4:7E:11", "24:6F:28:B4:7E:12", "24:6F:28:B4:7E:13"]);
+const SEED_EMP_MATRICULAS_SERVER = new Set(["IND-1044", "IND-1045", "IND-1046", "IND-1047", "IND-1048"]);
+
+function isSeedHelmetServer(h: any): boolean {
+  if (!h) return false;
+  const serial = String(h.serial_number || h.serialNumber || "").trim().toUpperCase();
+  const mac = String(h.mac_address || h.macAddress || "").trim().toUpperCase();
+  return SEED_HELMET_SERIALS_SERVER.has(serial) || SEED_HELMET_MACS_SERVER.has(mac);
+}
+
+function isSeedEmployeeServer(e: any): boolean {
+  if (!e) return false;
+  const mat = String(e.matricula || "").trim().toUpperCase();
+  const roleFn = String(e.role_function || e.roleFunction || "").trim();
+  return SEED_EMP_MATRICULAS_SERVER.has(mat) || roleFn === "Operador Industrial / Protótipo ESP32";
+}
 
 async function syncStateFromSupabase() {
   if (!supabase) return;
@@ -300,7 +310,11 @@ async function syncStateFromSupabase() {
     ]);
 
     if (!hErr && dbHelms) {
-      helmets = dbHelms.map(h => ({
+      const seedHIds = dbHelms.filter(h => isSeedHelmetServer(h)).map(h => h.id);
+      if (seedHIds.length > 0) {
+        void supabase.from("helmets").delete().in("id", seedHIds);
+      }
+      helmets = dbHelms.filter(h => !isSeedHelmetServer(h)).map(h => ({
         id: h.id,
         serialNumber: h.serial_number,
         macAddress: h.mac_address,
@@ -315,8 +329,12 @@ async function syncStateFromSupabase() {
     }
 
     if (!eErr && dbEmps) {
+      const seedEIds = dbEmps.filter(e => isSeedEmployeeServer(e)).map(e => e.id);
+      if (seedEIds.length > 0) {
+        void supabase.from("employees").delete().in("id", seedEIds);
+      }
       const now = Date.now();
-      employees = dbEmps.map(e => {
+      employees = dbEmps.filter(e => !isSeedEmployeeServer(e)).map(e => {
         const prev = employees.find(p => p.id === e.id);
         const linkedHelm = helmets.find(h => h.id === e.assigned_helmet_id || h.assignedEmployeeId === e.id);
         const lastSeenMs = prev && now - prev.lastSeen < 30000 ? prev.lastSeen : Number(e.last_seen) || 0;
@@ -1002,13 +1020,6 @@ async function startServer() {
   // CONFIGURAÇÕES GLOBAIS DA APLICAÇÃO (Admin Master / FAQ Forms)
   // ============================================================
   const inMemorySettings = new Map<string, { value: string; description?: string; updatedBy?: string; updatedAt: string }>();
-  // Seed inicial padrão para faq_forms_url
-  inMemorySettings.set("faq_forms_url", {
-    value: "",
-    description: "URL do Google Forms para solicitações e FAQ dos usuários. Configurável pelo Admin Master.",
-    updatedBy: "system",
-    updatedAt: new Date().toISOString()
-  });
 
   app.get("/api/settings/:key", async (req, res) => {
     try {
@@ -1378,9 +1389,10 @@ async function startServer() {
   }
 
   // ============================================================
-  // ROTAS DA API ESP32 (DADOS REAIS DOS SENSORES - MULTI-DISPOSITIVO)
+  // ROTAS EXCLUSIVAS DA API ESP32 (DADOS REAIS DOS SENSORES - MULTI-DISPOSITIVO)
+  // Separadas da API de E-mail Transacional Resend (/api/resend/*)
   // ============================================================
-  app.post("/api/dados", (req, res) => {
+  app.post(["/api/dados", "/api/esp/dados"], (req, res) => {
     applyESP32Data(req.body, req.ip);
     res.status(200).json({
       sucesso: true,
@@ -1388,7 +1400,7 @@ async function startServer() {
     });
   });
 
-  app.get("/api/dados", (_req, res) => {
+  app.get(["/api/dados", "/api/esp/dados"], (_req, res) => {
     if (!latestESP32Data && activeEspDevices.size === 0) {
       return res.status(404).json({
         sucesso: false,

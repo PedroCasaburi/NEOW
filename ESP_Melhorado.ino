@@ -40,10 +40,11 @@ const char* hostname = "ESP32-SENSORES";
 WebServer server(80);
 
 // ============================================================
-// API EXTERNA (SERVIDOR LOCAL / TUNEL VERCEL)
+// API EXCLUSIVA DE TELEMETRIA DOS SENSORES ESP32 (SEPARADA DO RESEND)
 // ============================================================
-
-// IP atual da sua maquina na rede local: 192.168.0.109
+// Rota exclusiva para envio e recebimento dos sensores do ESP32 (/api/dados).
+// Totalmente independente da rota de e-mails transacionais (/api/resend/*).
+// IP atual da sua maquina na rede local: 192.168.0.109 (ou URL do tunel ngrok)
 const char* apiURL = "http://192.168.0.109:3000/api/dados";
 
 const unsigned long INTERVALO_API = 1000;
@@ -707,6 +708,10 @@ String gerarJSONDados() {
   json += WiFi.localIP().toString();
   json += "\",";
 
+  json += "\"macAddress\":\"";
+  json += WiFi.macAddress();
+  json += "\",";
+
   json += "\"detectar\":";
   json += detectar ? "true" : "false";
   json += ",";
@@ -865,6 +870,8 @@ void enviarDadosAPI() {
   http.begin(apiURL);
   http.setReuse(true); // Evita overhead de reconexão TCP contínua
   http.addHeader("Content-Type", "application/json");
+  http.addHeader("ngrok-skip-browser-warning", "true");
+  http.addHeader("X-ESP32-MAC", WiFi.macAddress());
   http.setTimeout(800); // 800 ms para não bloquear a leitura de sensores
 
   int codigoHTTP = http.POST(json);

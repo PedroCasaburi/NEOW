@@ -447,6 +447,33 @@ async function main() {
   );
 
   // -------------------------------------------------------------------------
+  // TESTE 15: BLOQUEIO E EXPURGO DE SEED DATA (SOMENTE DADOS REAIS ATIVOS)
+  // -------------------------------------------------------------------------
+  await runTestCase(
+    "TC-SEC-15: Expurgo de dados de inicialização (Seed Data) e preservação exclusiva de cadastros reais",
+    "INTEGRIDADE",
+    async () => {
+      const {
+        isLegacySeedHelmet,
+        isLegacySeedEmployee,
+        isLegacySeedUser,
+        isLegacySeedAccident
+      } = await import("./src/services/dataService");
+
+      // Seeds de inicialização devem ser detectados e bloqueados
+      assert(isLegacySeedHelmet({ id: "HELM-001", serialNumber: "CAP-2026-ESP01", macAddress: "24:6F:28:B4:7E:10" }) === true, "Capacete seed CAP-2026-ESP01 deve ser filtrado");
+      assert(isLegacySeedEmployee({ id: "EMP001", matricula: "IND-1044", name: "Gabriel Araújo" }) === true, "Funcionário seed IND-1044 deve ser filtrado");
+      assert(isLegacySeedUser({ id: "USR-001", email: "adminmaster@industrial.com" }) === true, "Usuário seed adminmaster@industrial.com deve ser filtrado");
+      assert(isLegacySeedAccident({ id: "ACC-001" }) === true, "Acidente seed ACC-001 deve ser filtrado");
+
+      // Cadastros reais realizados posteriormente pelo usuário devem permanecer 100% ativos
+      assert(isLegacySeedHelmet({ id: "HELM-001", serialNumber: "CAP-REAL-001", macAddress: "A0:B1:C2:D3:E4:F5" }) === false, "Capacete real cadastrado deve ser mantido");
+      assert(isLegacySeedEmployee({ id: "EMP001", matricula: "MAT-9001", name: "Pedro Casaburi", roleFunction: "Engenheiro" }) === false, "Funcionário real cadastrado deve ser mantido");
+      assert(isLegacySeedUser({ id: "USR-1731800000", email: "pedrocasaburi@hotmail.com" }) === false, "Usuário real cadastrado deve ser mantido");
+    }
+  );
+
+  // -------------------------------------------------------------------------
   // RELATÓRIO CONSOLIDADO
   // -------------------------------------------------------------------------
   console.log("\n================================================================================");

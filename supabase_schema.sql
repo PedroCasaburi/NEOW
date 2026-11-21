@@ -448,11 +448,21 @@ ALTER TABLE app_settings REPLICA IDENTITY FULL;
 -- Índice para busca rápida por chave
 CREATE INDEX IF NOT EXISTS idx_app_settings_key ON app_settings (key);
 
--- Seed: URL padrão vazia para o Google Forms (Admin Master vai preencher pelo painel)
-INSERT INTO app_settings (key, value, description)
-VALUES ('faq_forms_url', '', 'URL do Google Forms para solicitações e FAQ dos usuários. Configurável pelo Admin Master.')
-ON CONFLICT (key) DO NOTHING;
+-- ============================================================
+-- EXPURGO DE DADOS DE INICIALIZAÇÃO LEGADOS (SEED DATA)
+-- Mantém exclusivamente os dados reais cadastrados posteriormente
+-- ============================================================
+DELETE FROM accident_events WHERE id IN ('ACC-001', 'ACC-2026-001');
+DELETE FROM helmets WHERE serial_number IN ('CAP-2026-ESP01', 'CAP-2026-ESP02', 'CAP-2026-ESP03', 'CAP-2026-ESP04')
+   OR mac_address IN ('24:6F:28:B4:7E:10', '24:6F:28:B4:7E:11', '24:6F:28:B4:7E:12', '24:6F:28:B4:7E:13');
+DELETE FROM employees WHERE matricula IN ('IND-1044', 'IND-1045', 'IND-1046', 'IND-1047', 'IND-1048')
+   OR role_function = 'Operador Industrial / Protótipo ESP32';
+DELETE FROM users WHERE email IN ('adminmaster@industrial.com', 'gbxm.seguranca@industrial.com', 'visualizador@industrial.com');
+DELETE FROM companies WHERE id = 'COMP-001'
+   AND NOT EXISTS (SELECT 1 FROM users WHERE company_id = 'COMP-001')
+   AND NOT EXISTS (SELECT 1 FROM employees WHERE company_id = 'COMP-001')
+   AND NOT EXISTS (SELECT 1 FROM helmets WHERE company_id = 'COMP-001');
 
 -- Mensagem de confirmação
-SELECT 'Schema do Industrial Safety Monitor com Realtime Bidirecional, OTP Seguro, Cibersegurança e Configurações Globais configurados com sucesso!' AS status;
+SELECT 'Schema do Industrial Safety Monitor (Sem Seed Data, Vínculo 1:1 Estrito, Realtime Bidirecional e OTP Seguro) configurado com sucesso!' AS status;
 

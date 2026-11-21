@@ -118,22 +118,126 @@ function saveToStorage<T>(key: string, data: T) {
   }
 }
 
-// Higieniza seeds fictícios legados do LocalStorage caso nunca tenha sincronizado com a nuvem
-function purgeLegacySeedStorageOnce() {
-  if (typeof window === "undefined") return;
-  try {
-    const cleaned = localStorage.getItem("ism_seed_purged_v3");
-    if (!cleaned) {
-      localStorage.removeItem("ism_users");
-      localStorage.removeItem("ism_helmets");
-      localStorage.removeItem("ism_employees");
-      localStorage.removeItem("ism_accidents");
-      localStorage.removeItem("ism_guidelines");
-      localStorage.setItem("ism_seed_purged_v3", "true");
-    }
-  } catch {}
+// ============================================================
+// DETECTOR E EXPURGO AUTOMÁTICO DE DADOS DE INICIALIZAÇÃO (SEED DATA)
+// Garante que apenas dados cadastrados posteriormente aos seeds sejam ativados
+// ============================================================
+const LEGACY_SEED_HELMET_SERIALS = new Set([
+  "CAP-2026-ESP01",
+  "CAP-2026-ESP02",
+  "CAP-2026-ESP03",
+  "CAP-2026-ESP04"
+]);
+
+const LEGACY_SEED_HELMET_MACS = new Set([
+  "24:6F:28:B4:7E:10",
+  "24:6F:28:B4:7E:11",
+  "24:6F:28:B4:7E:12",
+  "24:6F:28:B4:7E:13"
+]);
+
+const LEGACY_SEED_EMPLOYEE_MATRICULAS = new Set([
+  "IND-1044",
+  "IND-1045",
+  "IND-1046",
+  "IND-1047",
+  "IND-1048"
+]);
+
+const LEGACY_SEED_EMPLOYEE_CONTACTS = new Set([
+  "(11) 98888-1111 (Esposa - Mariana)",
+  "(11) 97777-2222 (Mãe - Cláudia)",
+  "(11) 96666-3333 (Irmão - Roberto)",
+  "(11) 95555-4444 (Esposa - Fernanda)",
+  "(11) 94444-5555 (Esposa - Carla)"
+]);
+
+const LEGACY_SEED_USER_EMAILS = new Set([
+  "adminmaster@industrial.com",
+  "gbxm.seguranca@industrial.com",
+  "visualizador@industrial.com"
+]);
+
+const LEGACY_SEED_USER_IDS = new Set([
+  "USR-000",
+  "USR-001",
+  "USR-002",
+  "USR-003"
+]);
+
+const LEGACY_SEED_ACCIDENT_IDS = new Set([
+  "ACC-001",
+  "ACC-2026-001"
+]);
+
+export function isLegacySeedHelmet(h: any): boolean {
+  if (!h) return false;
+  const serial = String(h.serial_number || h.serialNumber || "").trim().toUpperCase();
+  const mac = String(h.mac_address || h.macAddress || "").trim().toUpperCase();
+  const compId = String(h.company_id || h.companyId || "").trim().toUpperCase();
+  if (LEGACY_SEED_HELMET_SERIALS.has(serial)) return true;
+  if (LEGACY_SEED_HELMET_MACS.has(mac)) return true;
+  if (compId === "COMP-001" && /^HELM-00[1-4]$/i.test(String(h.id || ""))) return true;
+  return false;
 }
-purgeLegacySeedStorageOnce();
+
+export function isLegacySeedEmployee(e: any): boolean {
+  if (!e) return false;
+  const matricula = String(e.matricula || "").trim().toUpperCase();
+  const contact = String(e.emergency_contact || e.emergencyContact || "").trim();
+  const roleFn = String(e.role_function || e.roleFunction || "").trim();
+  const compId = String(e.company_id || e.companyId || "").trim().toUpperCase();
+  if (LEGACY_SEED_EMPLOYEE_MATRICULAS.has(matricula)) return true;
+  if (LEGACY_SEED_EMPLOYEE_CONTACTS.has(contact)) return true;
+  if (roleFn === "Operador Industrial / Protótipo ESP32") return true;
+  if (compId === "COMP-001" && /^EMP00[1-5]$/i.test(String(e.id || ""))) return true;
+  return false;
+}
+
+export function isLegacySeedUser(u: any): boolean {
+  if (!u) return false;
+  const email = String(u.email || "").trim().toLowerCase();
+  const id = String(u.id || "").trim().toUpperCase();
+  if (LEGACY_SEED_USER_EMAILS.has(email)) return true;
+  if (LEGACY_SEED_USER_IDS.has(id) && email.endsWith("@industrial.com")) return true;
+  return false;
+}
+
+export function isLegacySeedAccident(a: any): boolean {
+  if (!a) return false;
+  const id = String(a.id || "").trim().toUpperCase();
+  return LEGACY_SEED_ACCIDENT_IDS.has(id);
+}
+
+// Remove registros de seed data do LocalStorage e do Supabase Cloud automaticamente
+async function purgeAllLegacySeedData() {
+  if (typeof window !== "undefined") {
+    try {
+      const localUsers = getFromStorage<UserRecord[]>("ism_users", EMPTY_USERS).filter(u => !isLegacySeedUser(u));
+      const localHelmets = getFromStorage<Helmet[]>("ism_helmets", EMPTY_HELMETS).filter(h => !isLegacySeedHelmet(h));
+      const localEmployees = getFromStorage<Employee[]>("ism_employees", EMPTY_EMPLOYEES).filter(e => !isLegacySeedEmployee(e));
+      const localAccidents = getFromStorage<AccidentEvent[]>("ism_accidents", EMPTY_ACCIDENTS).filter(a => !isLegacySeedAccident(a));
+      saveToStorage("ism_users", localUsers);
+      saveToStorage("ism_helmets", localHelmets);
+      saveToStorage("ism_employees", localEmployees);
+      saveToStorage("ism_accidents", localAccidents);
+      localStorage.removeItem("ism_guidelines");
+      localStorage.setItem("ism_seed_purged_v4", "true");
+    } catch {}
+  }
+
+  if (supabase) {
+    try {
+      await Promise.allSettled([
+        supabase.from("accident_events").delete().in("id", ["ACC-001", "ACC-2026-001"]),
+        supabase.from("helmets").delete().in("serial_number", ["CAP-2026-ESP01", "CAP-2026-ESP02", "CAP-2026-ESP03", "CAP-2026-ESP04"]),
+        supabase.from("employees").delete().in("matricula", ["IND-1044", "IND-1045", "IND-1046", "IND-1047", "IND-1048"]),
+        supabase.from("users").delete().in("email", ["adminmaster@industrial.com", "gbxm.seguranca@industrial.com", "visualizador@industrial.com"])
+      ]);
+    } catch {}
+  }
+}
+void purgeAllLegacySeedData();
 
 /**
  * Garante relação estrita e bijetora 1:1 entre Funcionários (employees) e Capacetes (helmets).
@@ -502,13 +606,14 @@ async function runBidirectionalHeartbeatSync() {
 
   isSyncRunning = true;
   try {
-    // 1. Sincronizar Usuários
+    // 1. Sincronizar Usuários (ignorando qualquer registro de seed data)
     const { data: dbUsers, error: uErr } = await supabase.from("users").select("*");
     if (!uErr && dbUsers) {
-      const currentLocalUsers = getFromStorage<UserRecord[]>("ism_users", EMPTY_USERS);
+      const realDbUsers = dbUsers.filter(u => !isLegacySeedUser(u));
+      const currentLocalUsers = getFromStorage<UserRecord[]>("ism_users", EMPTY_USERS).filter(u => !isLegacySeedUser(u));
       let usersChanged = false;
       // Descriptografa CPF de cada usuário sincronizado (AES-GCM)
-      const mapped: UserRecord[] = await Promise.all(dbUsers.map(async u => ({
+      const mapped: UserRecord[] = await Promise.all(realDbUsers.map(async u => ({
         id: u.id,
         firstName: u.first_name || "",
         lastName: u.last_name || "",
@@ -554,12 +659,13 @@ async function runBidirectionalHeartbeatSync() {
       }
     }
 
-    // 2. Sincronizar Capacetes
+    // 2. Sincronizar Capacetes (ignorando qualquer registro de seed data)
     const { data: dbHelmets, error: hErr } = await supabase.from("helmets").select("*");
     if (!hErr && dbHelmets) {
-      const currentLocalHelmets = getFromStorage<Helmet[]>("ism_helmets", EMPTY_HELMETS);
+      const realDbHelmets = dbHelmets.filter(h => !isLegacySeedHelmet(h));
+      const currentLocalHelmets = getFromStorage<Helmet[]>("ism_helmets", EMPTY_HELMETS).filter(h => !isLegacySeedHelmet(h));
       let helmetsChanged = false;
-      const mappedH: Helmet[] = dbHelmets.map(h => ({
+      const mappedH: Helmet[] = realDbHelmets.map(h => ({
         id: h.id,
         serialNumber: h.serial_number,
         macAddress: h.mac_address,
@@ -602,12 +708,13 @@ async function runBidirectionalHeartbeatSync() {
       }
     }
 
-    // 3. Sincronizar Funcionários
+    // 3. Sincronizar Funcionários (ignorando qualquer registro de seed data)
     const { data: dbEmps, error: eErr } = await supabase.from("employees").select("*");
     if (!eErr && dbEmps) {
-      const currentLocalEmps = getFromStorage<Employee[]>("ism_employees", EMPTY_EMPLOYEES);
+      const realDbEmps = dbEmps.filter(e => !isLegacySeedEmployee(e));
+      const currentLocalEmps = getFromStorage<Employee[]>("ism_employees", EMPTY_EMPLOYEES).filter(e => !isLegacySeedEmployee(e));
       let empsChanged = false;
-      const mappedE: Employee[] = dbEmps.map(e => ({
+      const mappedE: Employee[] = realDbEmps.map(e => ({
         id: e.id,
         name: e.name,
         cpf: e.cpf,
@@ -689,8 +796,13 @@ export const dataService = {
       try {
         const { data, error } = await supabase.from("users").select("*").order("created_at", { ascending: true });
         if (!error && data) {
+          const seedUserIds = data.filter(u => isLegacySeedUser(u)).map(u => u.id);
+          if (seedUserIds.length > 0) {
+            void supabase.from("users").delete().in("id", seedUserIds);
+          }
+          const realData = data.filter(u => !isLegacySeedUser(u));
           // Descriptografa CPF de cada usuário em paralelo (AES-GCM)
-          const mappedUsers: UserRecord[] = await Promise.all(data.map(async u => ({
+          const mappedUsers: UserRecord[] = await Promise.all(realData.map(async u => ({
             id: u.id,
             firstName: u.first_name,
             lastName: u.last_name,
@@ -1339,9 +1451,14 @@ export const dataService = {
           supabase.from("employees").select("id, name, assigned_helmet_id")
         ]);
         if (!error && data) {
-          const empsList = empsData || [];
+          const seedHelmetIds = data.filter(h => isLegacySeedHelmet(h)).map(h => h.id);
+          if (seedHelmetIds.length > 0) {
+            void supabase.from("helmets").delete().in("id", seedHelmetIds);
+          }
+          const realHelmetsData = data.filter(h => !isLegacySeedHelmet(h));
+          const empsList = (empsData || []).filter(e => !isLegacySeedEmployee(e));
           const usedEmpIds = new Set<string>();
-          const mappedHelmets: Helmet[] = data.map(h => {
+          const mappedHelmets: Helmet[] = realHelmetsData.map(h => {
             const matchedEmp = empsList.find(
               e =>
                 !usedEmpIds.has(e.id) &&
@@ -1597,9 +1714,14 @@ export const dataService = {
           supabase.from("helmets").select("id, serial_number, mac_address, assigned_employee_id")
         ]);
         if (!error && data) {
-          const helmsList = helmsData || [];
+          const seedEmpIds = data.filter(e => isLegacySeedEmployee(e)).map(e => e.id);
+          if (seedEmpIds.length > 0) {
+            void supabase.from("employees").delete().in("id", seedEmpIds);
+          }
+          const realEmpsData = data.filter(e => !isLegacySeedEmployee(e));
+          const helmsList = (helmsData || []).filter(h => !isLegacySeedHelmet(h));
           const usedHelmetIds = new Set<string>();
-          const mappedEmployees: Employee[] = await Promise.all(data.map(async e => {
+          const mappedEmployees: Employee[] = await Promise.all(realEmpsData.map(async e => {
             const linkedHelm = helmsList.find(
               h =>
                 !usedHelmetIds.has(h.id) &&
@@ -1882,7 +2004,12 @@ export const dataService = {
       try {
         const { data, error } = await supabase.from("accident_events").select("*").order("timestamp", { ascending: false });
         if (!error && data) {
-          const mappedAccidents = data.map(a => ({
+          const seedAccIds = data.filter(a => isLegacySeedAccident(a)).map(a => a.id);
+          if (seedAccIds.length > 0) {
+            void supabase.from("accident_events").delete().in("id", seedAccIds);
+          }
+          const realAccidents = data.filter(a => !isLegacySeedAccident(a));
+          const mappedAccidents = realAccidents.map(a => ({
             id: a.id,
             timestamp: Number(a.timestamp),
             employeeId: a.employee_id,
