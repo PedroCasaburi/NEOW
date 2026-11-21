@@ -24,6 +24,11 @@
  */
 
 import { supabase, isSupabaseConfigured } from "./supabaseClient";
+import {
+  getResendForgotPasswordEndpoints,
+  getResendResetPasswordEndpoints,
+  getResendApiBaseUrl
+} from "./apiConfig";
 import { 
   Employee, 
   Helmet, 
@@ -1965,11 +1970,10 @@ export const dataService = {
   },
 
   // ------------------------------------------------------------
-  // RECUPERAÇÃO DE SENHA COM OTP (RESEND / SUPABASE / OWASP)
+  // RECUPERAÇÃO DE SENHA COM OTP — API DEDICADA RESEND (ISOLADA DO NGROK/ESP32)
   // ------------------------------------------------------------
   async requestPasswordReset(email: string): Promise<{ success: boolean; message: string }> {
     const normalizedEmail = email.trim().toLowerCase();
-    const apiBase = ((import.meta as any).env?.VITE_API_URL || "").trim().replace(/\/$/, "");
 
     // Verifica se o usuário já existe no cache local para enviar nome ao template do Resend
     const localUsers = getFromStorage<UserRecord[]>("ism_users", EMPTY_USERS);
@@ -1980,13 +1984,9 @@ export const dataService = {
       ? `${localMatchedUser.firstName || ""} ${localMatchedUser.lastName || ""}`.trim() || localMatchedUser.username
       : undefined;
 
-    // Lista de endpoints para tentar em ordem:
-    // 1º rota relativa do próprio domínio (Vercel Serverless Function /api/auth/forgot-password ou server.ts local)
-    // 2º VITE_API_URL caso configurada para um gateway externo distinto
-    const endpointsToTry = ["/api/auth/forgot-password"];
-    if (apiBase && !endpointsToTry.includes(`${apiBase}/api/auth/forgot-password`)) {
-      endpointsToTry.push(`${apiBase}/api/auth/forgot-password`);
-    }
+    // Utiliza EXCLUSIVAMENTE a API dedicada ao Resend (/api/resend/forgot-password e /api/auth/forgot-password).
+    // Jamais utiliza VITE_API_URL (que é dedicada ao túnel ngrok dos sensores ESP32).
+    const endpointsToTry = getResendForgotPasswordEndpoints();
 
     for (const endpoint of endpointsToTry) {
       try {
@@ -2014,7 +2014,7 @@ export const dataService = {
               });
               saveToStorage("ism_password_resets", resets);
             }
-            const log = createAuditLog("PASSWORD_RESET_REQUEST", normalizedEmail, undefined, "Solicitação de código OTP enviada via Resend/Backend");
+            const log = createAuditLog("PASSWORD_RESET_REQUEST", normalizedEmail, undefined, "Solicitação de código OTP enviada via API dedicada Resend");
             const logs = getFromStorage<SecurityAuditRecord[]>("ism_audit_logs", []);
             logs.unshift(log);
             saveToStorage("ism_audit_logs", logs.slice(0, 100));
@@ -2027,7 +2027,7 @@ export const dataService = {
           }
         }
       } catch (e) {
-        console.info(`[dataService] Endpoint ${endpoint} não acessível no momento:`, e);
+        console.info(`[dataService] Endpoint Resend ${endpoint} não acessível no momento:`, e);
       }
     }
 
@@ -2131,18 +2131,16 @@ export const dataService = {
   async resetPasswordWithOtp(email: string, code: string, newPassword: string): Promise<{ success: boolean; message: string }> {
     const normalizedEmail = email.trim().toLowerCase();
     const cleanCode = code.trim();
-    const apiBase = ((import.meta as any).env?.VITE_API_URL || "").trim().replace(/\/$/, "");
     let resetToken = "";
     try {
       resetToken = sessionStorage.getItem(`ism_reset_token_${normalizedEmail}`) || "";
     } catch {}
 
-    const endpointsToTry = ["/api/auth/reset-password"];
-    if (apiBase && !endpointsToTry.includes(`${apiBase}/api/auth/reset-password`)) {
-      endpointsToTry.push(`${apiBase}/api/auth/reset-password`);
-    }
+    // Utiliza EXCLUSIVAMENTE a API dedicada ao Resend (/api/resend/reset-password e /api/auth/reset-password).
+    // Jamais utiliza VITE_API_URL (que é dedicada ao túnel ngrok dos sensores ESP32).
+    const endpointsToTry = getResendResetPasswordEndpoints();
 
-    // 1. Tentar validar via Vercel Serverless Function ou servidor backend
+    // 1. Tentar validar via API Serverless Resend dedicada
     for (const endpoint of endpointsToTry) {
       try {
         const res = await fetch(endpoint, {
@@ -2321,9 +2319,10 @@ export const dataService = {
       }
     }
 
-    // 2. Tentar ler do backend local via API REST se estiver online
+    // 2. Tentar ler da API de Aplicação/Auth (nunca do túnel ngrok do ESP32)
     try {
-      const res = await fetch(`/api/settings/${encodeURIComponent(key)}`);
+      const appApiBase = getResendApiBaseUrl();
+      const res = await fetch(`${appApiBase}/api/settings/${encodeURIComponent(key)}`);
       if (res.ok) {
         const json = await res.json();
         if (json && json.success && typeof json.value === "string") {

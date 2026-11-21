@@ -633,7 +633,7 @@ async function startServer() {
     next();
   };
 
-  app.post("/api/auth/forgot-password", forgotPasswordRateLimit, async (req, res) => {
+  app.post(["/api/resend/forgot-password", "/api/auth/forgot-password"], forgotPasswordRateLimit, async (req, res) => {
     try {
       const { email, knownUserName } = req.body;
       if (!email || typeof email !== "string") {
@@ -819,7 +819,7 @@ async function startServer() {
     next();
   };
 
-  app.post("/api/auth/reset-password", resetPasswordRateLimit, async (req, res) => {
+  app.post(["/api/resend/reset-password", "/api/auth/reset-password"], resetPasswordRateLimit, async (req, res) => {
     try {
       const { email, code, newPassword } = req.body;
       if (!email || !code || !newPassword) {

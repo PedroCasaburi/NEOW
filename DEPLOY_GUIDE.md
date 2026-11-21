@@ -53,13 +53,14 @@ O push no `origin` (PedroCasaburi/NEOW) vai **acionar automaticamente o deploy n
 2. Vá em **Settings → Environment Variables**
 3. Adicione **EXATAMENTE** estas variáveis:
 
-| Nome | Valor | Ambiente |
+| Nome | Valor | Finalidade / Canal de API |
 |------|-------|----------|
-| `VITE_SUPABASE_URL` | `https://bnvamkncugxbmfuacwlb.supabase.co` | Production, Preview, Development |
-| `VITE_SUPABASE_ANON_KEY` | `sb_publishable_k0gaEkOsxLxS5JBIxHeDtg_fF4fr9gZ` | Production, Preview, Development |
-| `RESEND_API_KEY` | *(sua chave Resend — obtida em resend.com/api-keys)* | Production, Preview |
-| `RESEND_FROM_EMAIL` | `Industrial Safety Monitor <onboarding@resend.dev>` | Production, Preview |
-| `VITE_API_URL` | *(deixar vazio)* | Production |
+| `VITE_SUPABASE_URL` | `https://bnvamkncugxbmfuacwlb.supabase.co` | Banco de Dados PostgreSQL & Realtime |
+| `VITE_SUPABASE_ANON_KEY` | `sb_publishable_k0gaEkOsxLxS5JBIxHeDtg_fF4fr9gZ` | Chave pública do Supabase |
+| `RESEND_API_KEY` | *(sua chave Resend — `re_...`)* | **API 1 (Resend Serverless)**: Disparo de e-mail OTP |
+| `RESEND_FROM_EMAIL` | `Industrial Safety Monitor <suporte@mail.institutoicode.com.br>` | **API 1 (Resend Serverless)**: Domínio verificado no Resend |
+| `VITE_RESEND_API_URL` | *(deixar vazio)* | **API 1 (Resend Serverless)**: Mantém o Resend fixo nas rotas nativas `/api/resend/*` do Vercel |
+| `VITE_API_URL` | *(link do túnel ngrok do ESP32, ex: `https://xxxx.ngrok-free.app`)* | **API 2 (Exclusiva ESP32)**: Usada **somente** para receber os sensores do ESP32 (`/api/dados` e `/api/stats`) sem conflitar com o Resend |
 
 > ⚠️ **IMPORTANTE**: O `RESEND_API_KEY` **NÃO** tem o prefixo `VITE_` pois é uma variável de servidor.
 > No Vercel (deploy estático do frontend), o Resend **só funciona em API Routes do Vercel**.

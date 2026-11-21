@@ -423,6 +423,30 @@ async function main() {
   );
 
   // -------------------------------------------------------------------------
+  // TESTE 14: ARQUITETURA DUAL-API (ISOLAMENTO ENTRE NGROK ESP32 E RESEND)
+  // -------------------------------------------------------------------------
+  await runTestCase(
+    "TC-SEC-14: Isolamento estrito Dual-API entre túnel ngrok do ESP32 (VITE_API_URL) e API Resend (/api/resend/*)",
+    "INTEGRIDADE",
+    async () => {
+      const {
+        getResendForgotPasswordEndpoints,
+        getResendResetPasswordEndpoints,
+        getResendApiBaseUrl
+      } = await import("./src/services/apiConfig");
+
+      const resendBase = getResendApiBaseUrl();
+      const forgotEndpoints = getResendForgotPasswordEndpoints();
+      const resetEndpoints = getResendResetPasswordEndpoints();
+
+      assert(!resendBase.includes("ngrok"), "A base da API Resend jamais pode apontar para um túnel ngrok do ESP32");
+      assert(forgotEndpoints[0] === "/api/resend/forgot-password", "O endpoint primário de recuperação deve ser a rota dedicada /api/resend/forgot-password");
+      assert(resetEndpoints[0] === "/api/resend/reset-password", "O endpoint primário de redefinição deve ser a rota dedicada /api/resend/reset-password");
+      assert(forgotEndpoints.every(ep => !ep.includes("ngrok")), "Nenhum endpoint do Resend pode conter URL do ngrok");
+    }
+  );
+
+  // -------------------------------------------------------------------------
   // RELATÓRIO CONSOLIDADO
   // -------------------------------------------------------------------------
   console.log("\n================================================================================");

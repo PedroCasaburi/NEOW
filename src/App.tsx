@@ -19,6 +19,11 @@ import {
   SESSION_IDLE_TIMEOUT_MS,
   SESSION_WARNING_BEFORE_MS
 } from "./services/dataService";
+import {
+  getEspApiBaseUrl,
+  getEspWebSocketUrl,
+  getResendApiBaseUrl
+} from "./services/apiConfig";
 import { Bell, ArrowLeft, Users as UsersIcon, ShieldAlert, Clock, RefreshCw } from "lucide-react";
 
 function cn(...inputs: any[]) {
@@ -563,19 +568,10 @@ export default function App() {
     let isSubscribed = true;
     let reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
 
-    // Suporte a VITE_API_URL para deploy no Vercel e túnel ngrok
-    const apiBaseUrl = (import.meta.env.VITE_API_URL || "").trim().replace(/\/$/, "");
-    let wsUrl: string;
-    if (apiBaseUrl) {
-      const baseWs = apiBaseUrl.replace(/^http:/, "ws:").replace(/^https:/, "wss:");
-      wsUrl = baseWs.includes("ngrok")
-        ? `${baseWs}?ngrok-skip-browser-warning=true`
-        : baseWs;
-    } else {
-      const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-      const host = window.location.host;
-      wsUrl = `${protocol}//${host}`;
-    }
+    // API 1 — Canal dedicado EXCLUSIVAMENTE à Telemetria do ESP32 (túnel ngrok via VITE_API_URL / VITE_ESP_API_URL)
+    // Totalmente isolado da API 2 (Resend / Recuperação de Senha)
+    const espApiBaseUrl = getEspApiBaseUrl();
+    const wsUrl = getEspWebSocketUrl();
 
     const connectWebSocket = () => {
       if (!isSubscribed) return;
@@ -642,11 +638,11 @@ export default function App() {
 
     connectWebSocket();
 
-    // Fallback de polling HTTP para garantir telemetria contínua de múltiplos ESP32 mesmo se o WebSocket oscilar no Vercel / ngrok
+    // Fallback de polling HTTP dedicado ao canal do ESP32 (VITE_API_URL / ngrok)
     const pollingInterval = setInterval(async () => {
       if (!isSubscribed) return;
       try {
-        const targetUrl = apiBaseUrl || "";
+        const targetUrl = espApiBaseUrl || "";
         const [dadosRes, statsRes] = await Promise.all([
           fetch(`${targetUrl}/api/dados`, {
             headers: { "ngrok-skip-browser-warning": "true" },
@@ -707,11 +703,12 @@ export default function App() {
       return;
     }
 
-    // 2. Fallback para API do servidor backend caso esteja rodando
+    // 2. Fallback para API de Autenticação (nunca usa o túnel ngrok do ESP32)
     try {
-      const response = await fetch(`${import.meta.env.VITE_API_URL || ""}/api/login`, {
+      const authApiBase = getResendApiBaseUrl();
+      const response = await fetch(`${authApiBase}/api/login`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "ngrok-skip-browser-warning": "true" },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ username: user, password: pass }),
       });
       const data = await response.json();

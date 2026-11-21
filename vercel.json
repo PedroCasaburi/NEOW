@@ -23,6 +23,14 @@
   ],
   "rewrites": [
     {
+      "source": "/api/resend/forgot-password",
+      "destination": "/api/resend/forgot-password"
+    },
+    {
+      "source": "/api/resend/reset-password",
+      "destination": "/api/resend/reset-password"
+    },
+    {
       "source": "/api/auth/forgot-password",
       "destination": "/api/auth/forgot-password"
     },
