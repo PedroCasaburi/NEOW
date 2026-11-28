@@ -102,3 +102,16 @@ export function getResendResetPasswordEndpoints(): string[] {
   }
   return endpoints;
 }
+
+/**
+ * Retorna a lista ordenada de endpoints exclusivos para disparo de alerta de acidente via Resend.
+ * Nunca inclui `VITE_API_URL` (ngrok do ESP32).
+ */
+export function getResendAccidentAlertEndpoints(): string[] {
+  const base = getResendApiBaseUrl();
+  const endpoints = ["/api/resend/accident-alert"];
+  if (base) {
+    return [`${base}/api/resend/accident-alert`, ...endpoints];
+  }
+  return endpoints;
+}

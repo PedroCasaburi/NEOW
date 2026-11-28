@@ -23,6 +23,10 @@
   ],
   "rewrites": [
     {
+      "source": "/api/resend/accident-alert",
+      "destination": "/api/resend/accident-alert"
+    },
+    {
       "source": "/api/resend/forgot-password",
       "destination": "/api/resend/forgot-password"
     },

@@ -130,13 +130,25 @@ export interface AccidentEvent {
   aceleracaoG: number;
   picoG: number;
   pontuacao: number;
+  pontosMPU?: number;
+  pontosVibracao?: number;
+  pontosSom?: number;
+  giroscopioGraus?: number;
   lat: number;
   lng: number;
   vibracao: boolean;
   som: boolean;
+  helmetId?: string;
+  helmetSerial?: string;
+  ip?: string;
+  macAddress?: string;
+  department?: string;
+  roleFunction?: string;
+  emergencyContact?: string;
   acknowledged: boolean;
   acknowledgedBy?: string;
   acknowledgedAt?: string;
+  emailNotified?: boolean;
 }
 
 export interface SafetyGuideline {

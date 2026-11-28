@@ -30,13 +30,17 @@ import {
   HelpCircle,
   ExternalLink,
   Cpu,
-  BatteryCharging
+  BatteryCharging,
+  History,
+  Siren,
+  LayoutDashboard
 } from "lucide-react";
-import { Employee, Helmet, SystemStats, RecentActivity, UserProfile, UserRole } from "../types";
+import { Employee, Helmet, SystemStats, RecentActivity, UserProfile, UserRole, AccidentEvent } from "../types";
 import { isSupabaseConfigured } from "../services/supabaseClient";
 import { dataService } from "../services/dataService";
 import { motion, AnimatePresence } from "motion/react";
 import ProfileModal from "./ProfileModal";
+import IncidentHistoryView from "./IncidentHistoryView";
 
 interface DashboardProps {
   username: string;
@@ -45,6 +49,15 @@ interface DashboardProps {
   helmets?: Helmet[];
   stats: SystemStats;
   activities: RecentActivity[];
+  accidents?: AccidentEvent[];
+  activeDashboardTab?: "PAINEL" | "OCORRENCIAS";
+  onChangeDashboardTab?: (tab: "PAINEL" | "OCORRENCIAS") => void;
+  onAcknowledgeAccident?: (accident: AccidentEvent) => Promise<void>;
+  onAcknowledgeAllAccidents?: () => Promise<void>;
+  onInspectAccidentPopup?: (accident: AccidentEvent) => void;
+  onSendAccidentEmail?: (accident: AccidentEvent) => Promise<void>;
+  onSimulateCriticalAccident?: () => void;
+  onDeleteAccident?: (id: string) => Promise<void>;
   currentUser: UserProfile;
   onNavigateToMap: (employeeId?: string) => void;
   onLogout: () => void;
@@ -62,7 +75,16 @@ export default function Dashboard({
   employees, 
   helmets = [],
   stats, 
-  activities, 
+  activities,
+  accidents = [],
+  activeDashboardTab = "PAINEL",
+  onChangeDashboardTab,
+  onAcknowledgeAccident,
+  onAcknowledgeAllAccidents,
+  onInspectAccidentPopup,
+  onSendAccidentEmail,
+  onSimulateCriticalAccident,
+  onDeleteAccident,
   currentUser, 
   onNavigateToMap, 
   onLogout,
@@ -77,6 +99,17 @@ export default function Dashboard({
   const [showDropdown, setShowDropdown] = useState(false);
   const [showMobileMenu, setShowMobileMenu] = useState(false);
   const [faqFormsUrl, setFaqFormsUrl] = useState<string>("");
+  const [localTab, setLocalTab] = useState<"PAINEL" | "OCORRENCIAS">("PAINEL");
+
+  const currentTab = onChangeDashboardTab ? activeDashboardTab : localTab;
+  const switchTab = (tab: "PAINEL" | "OCORRENCIAS") => {
+    if (onChangeDashboardTab) {
+      onChangeDashboardTab(tab);
+    } else {
+      setLocalTab(tab);
+    }
+  };
+  const pendingAccidentsCount = accidents.filter((a) => !a.acknowledged).length;
 
   useEffect(() => {
     // Carrega a URL inicial do formulário de FAQ
@@ -189,9 +222,48 @@ export default function Dashboard({
 
         {/* Central Navigation Action Shortcuts - Desktop */}
         <nav aria-label="Navegação Principal" className="hidden md:flex items-center gap-1.5">
+          {/* Aba 1: Painel Principal */}
+          <button
+            onClick={() => switchTab("PAINEL")}
+            className={`px-3 py-1.5 rounded-xl border text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 transition-all cursor-pointer ${
+              currentTab === "PAINEL"
+                ? "bg-yellow-500/15 border-yellow-500/40 text-yellow-400"
+                : "bg-zinc-900 hover:bg-zinc-800 border-white/5 hover:border-yellow-500/30 text-zinc-300 hover:text-white"
+            }`}
+            aria-label="Aba Visão Geral do Painel"
+          >
+            <LayoutDashboard className="w-3.5 h-3.5 text-yellow-500" />
+            <span>Painel</span>
+          </button>
+
+          {/* Aba 2: Histórico de Ocorrências do Sistema */}
+          <button
+            onClick={() => switchTab("OCORRENCIAS")}
+            className={`px-3 py-1.5 rounded-xl border text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 transition-all cursor-pointer ${
+              currentTab === "OCORRENCIAS"
+                ? "bg-red-600/20 border-red-500/50 text-red-300 shadow-lg shadow-red-900/20"
+                : pendingAccidentsCount > 0
+                ? "bg-red-950/60 hover:bg-red-900/50 border-red-500/40 text-red-300"
+                : "bg-zinc-900 hover:bg-zinc-800 border-white/5 hover:border-red-500/30 text-zinc-300 hover:text-white"
+            }`}
+            aria-label="Abrir aba de Histórico de Ocorrências do Sistema"
+          >
+            <History className={`w-3.5 h-3.5 ${pendingAccidentsCount > 0 ? "text-red-400 animate-pulse" : "text-red-400"}`} />
+            <span>Ocorrências</span>
+            <span
+              className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono font-black ${
+                pendingAccidentsCount > 0
+                  ? "bg-red-600 text-white animate-pulse"
+                  : "bg-zinc-800 text-zinc-400"
+              }`}
+            >
+              {accidents.length}
+            </span>
+          </button>
+
           <button
             onClick={onOpenHelmetModal}
-            className="px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-white/5 hover:border-yellow-500/30 text-zinc-300 hover:text-white text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 transition-all"
+            className="px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-white/5 hover:border-yellow-500/30 text-zinc-300 hover:text-white text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 transition-all cursor-pointer"
             aria-label="Abrir gestão de capacetes"
           >
             <HardHat className="w-3.5 h-3.5 text-yellow-500" />
@@ -200,7 +272,7 @@ export default function Dashboard({
 
           <button
             onClick={onOpenEmployeeModal}
-            className="px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-white/5 hover:border-yellow-500/30 text-zinc-300 hover:text-white text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 transition-all"
+            className="px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-white/5 hover:border-yellow-500/30 text-zinc-300 hover:text-white text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 transition-all cursor-pointer"
             aria-label="Abrir gestão de funcionários"
           >
             <Users className="w-3.5 h-3.5 text-yellow-500" />
@@ -210,7 +282,7 @@ export default function Dashboard({
           {effectiveRole !== "VIEWER" && (
             <button
               onClick={onOpenUserModal}
-              className="px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-white/5 hover:border-yellow-500/30 text-zinc-300 hover:text-white text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 transition-all"
+              className="px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-white/5 hover:border-yellow-500/30 text-zinc-300 hover:text-white text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 transition-all cursor-pointer"
               aria-label="Abrir controle de usuários RBAC"
             >
               <Shield className="w-3.5 h-3.5 text-yellow-500" />
@@ -220,7 +292,7 @@ export default function Dashboard({
 
           <button
             onClick={onOpenAnalyticsModal}
-            className="px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-white/5 hover:border-yellow-500/30 text-zinc-300 hover:text-white text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 transition-all"
+            className="px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-white/5 hover:border-yellow-500/30 text-zinc-300 hover:text-white text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 transition-all cursor-pointer"
             aria-label="Abrir normas regulamentadoras e laudos"
           >
             <FileCheck2 className="w-3.5 h-3.5 text-yellow-500" />
@@ -229,7 +301,7 @@ export default function Dashboard({
 
           <button
             onClick={() => onNavigateToMap()}
-            className="px-3.5 py-1.5 rounded-xl bg-yellow-500 hover:bg-yellow-400 text-black text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 transition-all shadow-md"
+            className="px-3.5 py-1.5 rounded-xl bg-yellow-500 hover:bg-yellow-400 text-black text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 transition-all shadow-md cursor-pointer"
             aria-label="Navegar para o mapa de operações ao vivo"
           >
             <MapIcon className="w-3.5 h-3.5" />
@@ -250,20 +322,20 @@ export default function Dashboard({
 
           <div 
             className="relative cursor-pointer p-1" 
-            onClick={onOpenAnalyticsModal} 
-            title="Visualizar Alertas e Normas"
-            aria-label="Alertas e emergências do dia"
+            onClick={() => switchTab("OCORRENCIAS")} 
+            title="Abrir Histórico de Ocorrências e Alertas de Acidente"
+            aria-label="Histórico de ocorrências e emergências do dia"
             role="button"
             tabIndex={0}
           >
             <Bell className="w-5 h-5 text-zinc-400 hover:text-white transition-colors" />
-            {stats.emergenciesToday > 0 && (
+            {(pendingAccidentsCount > 0 || stats.emergenciesToday > 0) && (
               <span 
                 role="alert"
                 aria-live="assertive"
                 className="absolute -top-1 -right-1 w-4 h-4 bg-red-600 text-[10px] flex items-center justify-center rounded-full font-bold animate-pulse"
               >
-                {stats.emergenciesToday}
+                {pendingAccidentsCount || stats.emergenciesToday}
               </span>
             )}
           </div>
@@ -382,6 +454,37 @@ export default function Dashboard({
 
       {/* Main Content */}
       <main className="flex-1 flex flex-col">
+        {currentTab === "OCORRENCIAS" ? (
+          <IncidentHistoryView
+            accidents={accidents}
+            userRole={effectiveRole}
+            currentUsername={username}
+            onAcknowledgeAccident={async (acc) => {
+              if (onAcknowledgeAccident) await onAcknowledgeAccident(acc);
+            }}
+            onAcknowledgeAll={async () => {
+              if (onAcknowledgeAllAccidents) await onAcknowledgeAllAccidents();
+            }}
+            onInspectPopup={(acc) => {
+              if (onInspectAccidentPopup) onInspectAccidentPopup(acc);
+            }}
+            onNavigateToMap={onNavigateToMap}
+            onSendEmailAlert={async (acc) => {
+              if (onSendAccidentEmail) await onSendAccidentEmail(acc);
+            }}
+            onSimulateCriticalAccident={() => {
+              if (onSimulateCriticalAccident) onSimulateCriticalAccident();
+            }}
+            onDeleteAccident={
+              onDeleteAccident
+                ? async (id) => {
+                    await onDeleteAccident(id);
+                  }
+                : undefined
+            }
+          />
+        ) : (
+        <>
         {/* Welcome Banner */}
         <div className="relative h-[260px] flex flex-col justify-end p-8 overflow-hidden">
           <div 
@@ -407,17 +510,34 @@ export default function Dashboard({
               <p className="text-zinc-500 text-xs font-bold tracking-[0.2em]">{formatDate()}</p>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {onSimulateCriticalAccident && (
+                <button
+                  onClick={onSimulateCriticalAccident}
+                  className="flex items-center gap-2 px-4 py-2 rounded-xl bg-red-600/20 hover:bg-red-600/30 border border-red-500/40 text-xs font-bold uppercase tracking-wider text-red-200 hover:text-white transition-all backdrop-blur-md cursor-pointer"
+                  title="Testar Pop-up de Acidente 100/100 + Sirene Sonora + Registro de Ocorrência"
+                >
+                  <Siren className="w-4 h-4 text-red-400 animate-pulse" />
+                  <span>Simular Acidente (100/100)</span>
+                </button>
+              )}
+              <button
+                onClick={() => switchTab("OCORRENCIAS")}
+                className="flex items-center gap-2 px-4 py-2 rounded-xl bg-zinc-900/80 hover:bg-zinc-800 border border-red-500/30 text-xs font-bold uppercase tracking-wider text-red-300 hover:text-white transition-all backdrop-blur-md cursor-pointer"
+              >
+                <History className="w-4 h-4 text-red-400" />
+                <span>Histórico de Ocorrências ({accidents.length})</span>
+              </button>
               <button
                 onClick={onOpenAnalyticsModal}
-                className="flex items-center gap-2 px-4 py-2 rounded-xl bg-zinc-900/80 hover:bg-zinc-800 border border-white/10 text-xs font-bold uppercase tracking-wider text-zinc-300 hover:text-white transition-all backdrop-blur-md"
+                className="flex items-center gap-2 px-4 py-2 rounded-xl bg-zinc-900/80 hover:bg-zinc-800 border border-white/10 text-xs font-bold uppercase tracking-wider text-zinc-300 hover:text-white transition-all backdrop-blur-md cursor-pointer"
               >
                 <FileCheck2 className="w-4 h-4 text-yellow-500" />
                 <span>Normas NR-06 & NR-12</span>
               </button>
               <button
                 onClick={() => setShowProfileModal(true)}
-                className="flex items-center gap-2 px-4 py-2 rounded-xl bg-zinc-900/80 hover:bg-zinc-800 border border-white/10 text-xs font-bold uppercase tracking-wider text-zinc-300 hover:text-white transition-all backdrop-blur-md"
+                className="flex items-center gap-2 px-4 py-2 rounded-xl bg-zinc-900/80 hover:bg-zinc-800 border border-white/10 text-xs font-bold uppercase tracking-wider text-zinc-300 hover:text-white transition-all backdrop-blur-md cursor-pointer"
               >
                 <User className="w-4 h-4 text-yellow-500" />
                 <span>Meu Perfil</span>
@@ -458,20 +578,22 @@ export default function Dashboard({
 
           {/* Emergencies */}
           <div 
-            onClick={onOpenAnalyticsModal}
-            className="bg-zinc-900/90 backdrop-blur-xl p-6 rounded-2xl border border-white/5 flex justify-between items-center shadow-lg hover:border-white/20 transition-all cursor-pointer group"
+            onClick={() => switchTab("OCORRENCIAS")}
+            className="bg-zinc-900/90 backdrop-blur-xl p-6 rounded-2xl border border-white/5 flex justify-between items-center shadow-lg hover:border-red-500/40 transition-all cursor-pointer group"
           >
             <div>
-              <span className="text-[10px] font-bold text-red-500 uppercase tracking-widest">Emergências Hoje</span>
+              <span className="text-[10px] font-bold text-red-500 uppercase tracking-widest">Emergências & Ocorrências</span>
               <div className="mt-3 w-10 h-10 rounded-xl bg-red-500/10 border border-red-500/20 flex items-center justify-center">
                 <AlertTriangle className="w-5 h-5 text-red-500" />
               </div>
             </div>
             <div className="text-right">
-              <div className={`text-4xl font-bold ${stats.emergenciesToday > 0 ? "text-red-500 animate-pulse" : "text-white"}`}>
-                {stats.emergenciesToday}
+              <div className={`text-4xl font-bold ${(pendingAccidentsCount > 0 || stats.emergenciesToday > 0) ? "text-red-500 animate-pulse" : "text-white"}`}>
+                {Math.max(stats.emergenciesToday, accidents.length)}
               </div>
-              <span className="text-[8px] font-bold text-zinc-500 uppercase tracking-widest">Incidentes</span>
+              <span className="text-[8px] font-bold text-zinc-500 uppercase tracking-widest group-hover:text-red-400 transition-colors">
+                Ver Histórico →
+              </span>
             </div>
           </div>
 
@@ -1021,9 +1143,26 @@ export default function Dashboard({
                   </span>
                 </div>
               </button>
+              {/* Histórico de Ocorrências */}
+              <button 
+                onClick={() => switchTab("OCORRENCIAS")}
+                className="bg-zinc-900/40 hover:bg-zinc-800/60 p-4 rounded-xl border border-red-500/20 flex items-center gap-4 transition-all text-left group cursor-pointer"
+              >
+                <div className="w-10 h-10 rounded-xl bg-red-500/10 border border-red-500/20 flex items-center justify-center shrink-0">
+                  <History className="w-5 h-5 text-red-400" />
+                </div>
+                <div>
+                  <span className="text-xs font-bold text-white uppercase tracking-wider block group-hover:text-red-300 transition-colors">
+                    Ocorrências ({accidents.length})
+                  </span>
+                  <span className="text-[10px] text-zinc-500">Histórico & Alertas 100/100</span>
+                </div>
+              </button>
             </div>
           </section>
         </div>
+        </>
+        )}
 
         {/* Footer com Políticas LGPD, Cookies e Acessibilidade */}
         <footer className="p-8 border-t border-white/5 mt-auto bg-zinc-950/60">
@@ -1099,6 +1238,35 @@ export default function Dashboard({
             >
               <p className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest px-2 mb-1">Menu Rápido Mobile</p>
               
+              <button
+                onClick={() => { setShowMobileMenu(false); switchTab("PAINEL"); }}
+                className={`w-full flex items-center gap-3 p-3 rounded-xl border text-xs font-semibold ${
+                  currentTab === "PAINEL"
+                    ? "bg-yellow-500/15 border-yellow-500/40 text-yellow-400"
+                    : "bg-zinc-950 border-white/5 text-white"
+                }`}
+              >
+                <LayoutDashboard className="w-4 h-4 text-yellow-500" />
+                <span>Painel de Operações</span>
+              </button>
+
+              <button
+                onClick={() => { setShowMobileMenu(false); switchTab("OCORRENCIAS"); }}
+                className={`w-full flex items-center justify-between p-3 rounded-xl border text-xs font-semibold ${
+                  currentTab === "OCORRENCIAS"
+                    ? "bg-red-600/20 border-red-500/50 text-red-300"
+                    : "bg-zinc-950 border-white/5 text-white"
+                }`}
+              >
+                <div className="flex items-center gap-3">
+                  <History className="w-4 h-4 text-red-400" />
+                  <span>Histórico de Ocorrências</span>
+                </div>
+                <span className="px-2 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-mono font-bold">
+                  {accidents.length}
+                </span>
+              </button>
+
               <button
                 onClick={() => { setShowMobileMenu(false); onOpenHelmetModal(); }}
                 className="w-full flex items-center gap-3 p-3 rounded-xl bg-zinc-950 border border-white/5 text-xs text-white font-semibold"

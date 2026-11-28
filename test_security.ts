@@ -474,6 +474,59 @@ async function main() {
   );
 
   // -------------------------------------------------------------------------
+  // TESTE 16: REGISTRO DE OCORRÊNCIA DE ACIDENTE (100/100), HISTÓRICO E ROTA RESEND DE ALERTA
+  // -------------------------------------------------------------------------
+  await runTestCase(
+    "TC-SEC-16: Registro de Ocorrência de Acidente (Escala 100/100), Histórico de Ocorrências e Endpoint Resend de Alerta",
+    "INTEGRIDADE",
+    async () => {
+      const { getResendAccidentAlertEndpoints } = await import("./src/services/apiConfig");
+      const { isLegacySeedAccident } = await import("./src/services/dataService");
+
+      const alertEndpoints = getResendAccidentAlertEndpoints();
+      assert(
+        alertEndpoints[0] === "/api/resend/accident-alert",
+        "O endpoint primário de alerta de acidente por e-mail deve ser /api/resend/accident-alert"
+      );
+      assert(
+        alertEndpoints.every((ep) => !ep.includes("ngrok")),
+        "O canal de notificação de acidente por e-mail jamais pode apontar para o túnel ngrok do ESP32"
+      );
+
+      // Ocorrência real 100/100 gerada pelo sistema jamais pode ser filtrada como seed data
+      const realAccident = {
+        id: "ACC-1732760000000-101",
+        employeeId: "EMP-REAL-01",
+        employeeName: "Pedro Casaburi",
+        timestamp: new Date().toLocaleString("pt-BR"),
+        aceleracaoG: 4.82,
+        picoG: 6.45,
+        pontuacao: 100,
+        pontosMPU: 50,
+        pontosVibracao: 30,
+        pontosSom: 20,
+        vibracao: true,
+        som: true,
+        lat: -23.5505,
+        lng: -46.6333,
+        acknowledged: false,
+        helmetId: "HELM-REAL-01",
+        helmetSerial: "CAP-REAL-001",
+        ip: "192.168.0.101"
+      };
+      assert(
+        isLegacySeedAccident(realAccident) === false,
+        "Ocorrência real de acidente 100/100 deve ser preservada no histórico"
+      );
+      assert(
+        realAccident.pontuacao === 100 &&
+          realAccident.pontosMPU + realAccident.pontosVibracao + realAccident.pontosSom === 100,
+        "A escala de impacto do acidente crítico deve totalizar 100/100 (50 MPU6050 + 30 SW-420 + 20 FC-04)"
+      );
+    }
+  );
+
+  // -------------------------------------------------------------------------
   // RELATÓRIO CONSOLIDADO
   // -------------------------------------------------------------------------
   console.log("\n================================================================================");

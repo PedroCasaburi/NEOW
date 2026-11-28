@@ -27,6 +27,7 @@ import { supabase, isSupabaseConfigured } from "./supabaseClient";
 import {
   getResendForgotPasswordEndpoints,
   getResendResetPasswordEndpoints,
+  getResendAccidentAlertEndpoints,
   getResendApiBaseUrl
 } from "./apiConfig";
 import { 
@@ -2037,12 +2038,16 @@ export const dataService = {
 
   async recordAccident(accident: AccidentEvent): Promise<boolean> {
     const accidents = getFromStorage<AccidentEvent[]>("ism_accidents", EMPTY_ACCIDENTS);
-    const updated = [accident, ...accidents.slice(0, 49)];
+    const exists = accidents.some(a => a.id === accident.id);
+    const updated = exists
+      ? accidents.map(a => (a.id === accident.id ? { ...a, ...accident } : a))
+      : [accident, ...accidents.slice(0, 99)];
     saveToStorage("ism_accidents", updated);
+    notifyRealtimeListeners("accident_events", exists ? "UPDATE" : "INSERT", accident);
 
     if (supabase) {
       try {
-        await supabase.from("accident_events").insert({
+        await supabase.from("accident_events").upsert({
           id: accident.id,
           timestamp: accident.timestamp,
           employee_id: accident.employeeId,
@@ -2054,13 +2059,122 @@ export const dataService = {
           lng: accident.lng,
           vibracao: accident.vibracao,
           som: accident.som,
-          acknowledged: accident.acknowledged
-        });
+          acknowledged: accident.acknowledged,
+          acknowledged_by: accident.acknowledgedBy || null,
+          acknowledged_at: accident.acknowledgedAt || null
+        }, { onConflict: "id" });
       } catch (e) {
         console.error("[dataService] Erro ao registrar acidente no Supabase:", e);
       }
     }
     return true;
+  },
+
+  async acknowledgeAccident(accidentId: string, actorUsername: string): Promise<boolean> {
+    const nowIso = new Date().toISOString();
+    const accidents = getFromStorage<AccidentEvent[]>("ism_accidents", EMPTY_ACCIDENTS);
+    let updatedTarget: AccidentEvent | null = null;
+    const updated = accidents.map((a) => {
+      if (a.id === accidentId) {
+        updatedTarget = {
+          ...a,
+          acknowledged: true,
+          acknowledgedBy: actorUsername,
+          acknowledgedAt: nowIso
+        };
+        return updatedTarget;
+      }
+      return a;
+    });
+    saveToStorage("ism_accidents", updated);
+    if (updatedTarget) {
+      notifyRealtimeListeners("accident_events", "UPDATE", updatedTarget);
+    }
+
+    if (supabase) {
+      try {
+        await supabase
+          .from("accident_events")
+          .update({
+            acknowledged: true,
+            acknowledged_by: actorUsername,
+            acknowledged_at: nowIso
+          })
+          .eq("id", accidentId);
+      } catch (e) {
+        console.warn("[dataService] Erro ao reconhecer acidente no Supabase:", e);
+      }
+    }
+
+    await this.recordAudit("EMERGENCY_ACK", actorUsername, accidentId, `Acidente ${accidentId} reconhecido pelo operador`);
+    return true;
+  },
+
+  async deleteAccident(accidentId: string): Promise<boolean> {
+    const accidents = getFromStorage<AccidentEvent[]>("ism_accidents", EMPTY_ACCIDENTS).filter(
+      (a) => a.id !== accidentId
+    );
+    saveToStorage("ism_accidents", accidents);
+    notifyRealtimeListeners("accident_events", "DELETE", { id: accidentId });
+
+    if (supabase) {
+      try {
+        await supabase.from("accident_events").delete().eq("id", accidentId);
+      } catch (e) {
+        console.warn("[dataService] Erro ao excluir acidente no Supabase:", e);
+      }
+    }
+    return true;
+  },
+
+  async sendAccidentEmailAlert(
+    accident: AccidentEvent,
+    customRecipients?: string[]
+  ): Promise<{ success: boolean; emailSent: boolean; message: string }> {
+    const endpoints = getResendAccidentAlertEndpoints();
+    const localUsers = getFromStorage<UserRecord[]>("ism_users", EMPTY_USERS);
+    const adminEmails = localUsers
+      .filter((u) => u.active !== false && u.email && !u.email.endsWith("@industrial.com"))
+      .map((u) => u.email.trim().toLowerCase());
+
+    const recipients = Array.from(
+      new Set([...(customRecipients || []).filter(Boolean), ...adminEmails])
+    );
+
+    for (const endpoint of endpoints) {
+      try {
+        const res = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ accident, recipients })
+        });
+        const contentType = res.headers.get("content-type") || "";
+        if (contentType.includes("application/json")) {
+          const data = await res.json();
+          if (res.ok && data.success) {
+            return {
+              success: true,
+              emailSent: Boolean(data.emailSent),
+              message: data.message || "Alerta de acidente enviado por e-mail com sucesso!"
+            };
+          } else if (data.message) {
+            return {
+              success: false,
+              emailSent: false,
+              message: data.message
+            };
+          }
+        }
+      } catch (e) {
+        console.info(`[dataService] Endpoint de alerta de acidente ${endpoint} indisponível:`, e);
+      }
+    }
+
+    return {
+      success: false,
+      emailSent: false,
+      message: "Servidor de e-mail Resend não acessível no momento. Ocorrência salva no Histórico e no Supabase."
+    };
   },
 
   // ------------------------------------------------------------

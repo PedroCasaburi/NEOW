@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef, useCallback } from "react";
-import { Employee, Helmet, WebSocketMessage, SystemStats, RecentActivity, UserProfile, UserRole } from "./types";
+import { Employee, Helmet, WebSocketMessage, SystemStats, RecentActivity, UserProfile, UserRole, AccidentEvent } from "./types";
 import Sidebar from "./components/Sidebar";
 import Map from "./components/Map";
 import VideoPlayer from "./components/VideoPlayer";
@@ -13,6 +13,12 @@ import SafetyAnalyticsModal from "./components/SafetyAnalyticsModal";
 import CookieConsentBanner from "./components/CookieConsentBanner";
 import PrivacyPolicyModal from "./components/PrivacyPolicyModal";
 import ForgotPasswordModal from "./components/ForgotPasswordModal";
+import AccidentAlertPopup from "./components/AccidentAlertPopup";
+import {
+  startAccidentSiren,
+  stopAccidentSiren,
+  triggerBrowserAccidentNotification
+} from "./utils/alarmSound";
 import {
   dataService,
   SESSION_STORAGE_KEY,
@@ -66,6 +72,21 @@ export default function App() {
 
   const [activities, setActivities] = useState<RecentActivity[]>([]);
 
+  // Estados de Ocorrências de Acidentes, Pop-up de Alerta Crítico, Sirene Sonora e E-mail Resend
+  const [accidents, setAccidents] = useState<AccidentEvent[]>([]);
+  const [activeAccidentPopup, setActiveAccidentPopup] = useState<AccidentEvent | null>(null);
+  const [isSirenMuted, setIsSirenMuted] = useState(false);
+  const [dashboardTab, setDashboardTab] = useState<"PAINEL" | "OCORRENCIAS">("PAINEL");
+  const [accidentEmailStatus, setAccidentEmailStatus] = useState<{
+    sending: boolean;
+    sent: boolean;
+    message: string;
+  }>({ sending: false, sent: false, message: "" });
+
+  // Cooldown por IP/dispositivo ESP32 para registrar uma ocorrência única por evento de impacto (evitando duplicatas a cada 1.2s de polling)
+  const lastAccidentByDeviceRef = useRef<globalThis.Map<string, number>>(new globalThis.Map());
+  const currentUserRef = useRef<UserProfile | null>(null);
+
   const [currentUser, setCurrentUser] = useState<UserProfile>({
     firstName: "",
     lastName: "",
@@ -90,6 +111,8 @@ export default function App() {
 
   // Função auxiliar para encerrar sessão com motivo opcional de segurança/inatividade
   const forceLogoutWithReason = useCallback((reason?: string) => {
+    stopAccidentSiren();
+    setActiveAccidentPopup(null);
     dataService.clearSession(reason || "Logout do usuário");
     setIsAuthenticated(false);
     setUsername("");
@@ -102,6 +125,82 @@ export default function App() {
       setLoginSuccessMessage("");
     }
   }, []);
+
+  useEffect(() => {
+    currentUserRef.current = currentUser;
+  }, [currentUser]);
+
+  // Envia e-mail de notificação de acidente via canal dedicado Resend (/api/resend/accident-alert)
+  const handleSendAccidentEmail = useCallback(async (accident: AccidentEvent, customEmail?: string) => {
+    setAccidentEmailStatus({
+      sending: true,
+      sent: false,
+      message: "Enviando notificação de emergência via Resend..."
+    });
+
+    const targetEmail = (customEmail || currentUserRef.current?.email || "").trim();
+    const res = await dataService.sendAccidentEmailAlert(accident, targetEmail ? [targetEmail] : []);
+
+    setAccidentEmailStatus({
+      sending: false,
+      sent: res.success,
+      message: res.message
+    });
+
+    if (res.success) {
+      setAccidents((prev) =>
+        prev.map((a) => (a.id === accident.id ? { ...a, emailNotified: true } : a))
+      );
+      setActiveAccidentPopup((prev) =>
+        prev && prev.id === accident.id ? { ...prev, emailNotified: true } : prev
+      );
+    }
+  }, []);
+
+  // Fluxo completo disparado imediatamente quando um acidente (escala 0-100 / impacto) é detectado
+  const triggerAccidentWorkflow = useCallback(
+    async (accident: AccidentEvent, autoSendEmail: boolean = true) => {
+      // 1. Exibe o Pop-up de Acidente imediatamente e aciona a Sirene Sonora + Notificação do Navegador
+      setActiveAccidentPopup(accident);
+      setIsSirenMuted(false);
+      setAccidentEmailStatus({ sending: false, sent: false, message: "" });
+      startAccidentSiren();
+      triggerBrowserAccidentNotification(accident);
+
+      // 2. Atualiza lista de ocorrências em memória, estatísticas do painel e feed de atividades
+      setAccidents((prev) => [accident, ...prev.filter((a) => a.id !== accident.id)]);
+      setStats((prev) => ({
+        ...prev,
+        emergenciesToday: prev.emergenciesToday + 1,
+        systemStatus: "EMERGENCY"
+      }));
+      setActivities((prev) => [
+        {
+          id: `acc-act-${accident.id}`,
+          title:
+            (accident.pontuacao ?? 100) >= 100
+              ? "🚨 ACIDENTE CRÍTICO DETECTADO (100/100)"
+              : `🚨 Alerta de Acidente (${accident.pontuacao}/100)`,
+          description: `Operador: ${accident.employeeName} • Capacete: ${accident.helmetId || "N/A"} • Pico: ${accident.picoG.toFixed(2)}G`,
+          timestamp: Date.now(),
+          type: "EMERGENCY",
+          employeeName: accident.employeeName,
+          employeeId: accident.employeeId
+        },
+        ...prev.slice(0, 19)
+      ]);
+
+      // 3. Registra no Supabase + LocalStorage simultaneamente via dataService
+      await dataService.recordAccident(accident);
+
+      // 4. Se o usuário logado possuir e-mail válido cadastrado, dispara notificação automática via Resend
+      const userEmail = currentUserRef.current?.email?.trim();
+      if (autoSendEmail && userEmail && userEmail.includes("@")) {
+        void handleSendAccidentEmail(accident, userEmail);
+      }
+    },
+    [handleSendAccidentEmail]
+  );
 
   // 1. Restauração e Validação de Sessão Persistente ao Recarregar Página (Ctrl+R / F5)
   useEffect(() => {
@@ -422,35 +521,114 @@ export default function App() {
       };
 
       if (targetEmp) {
+        const effectiveLat = hasValidGps ? latVal : targetEmp.lat || userLocation?.[0] || -23.5505;
+        const effectiveLng = hasValidGps ? lngVal : targetEmp.lng || userLocation?.[1] || -46.6333;
+        const finalHelmetId = targetEmp.assignedHelmetId || effectiveHelmet?.id || resolvedHelmetId;
+        const finalHelmetSerial = targetEmp.assignedHelmetSerial || effectiveHelmet?.serialNumber || resolvedHelmetSerial;
+
         activeResultEmployees.push({
           ...targetEmp,
-          assignedHelmetId: targetEmp.assignedHelmetId || effectiveHelmet?.id || resolvedHelmetId,
-          assignedHelmetSerial: targetEmp.assignedHelmetSerial || effectiveHelmet?.serialNumber || resolvedHelmetSerial,
+          assignedHelmetId: finalHelmetId,
+          assignedHelmetSerial: finalHelmetSerial,
           status: isImpact ? "EMERGENCY" : "ONLINE",
-          lat: hasValidGps ? latVal : targetEmp.lat || userLocation?.[0] || -23.5505,
-          lng: hasValidGps ? lngVal : targetEmp.lng || userLocation?.[1] || -46.6333,
+          lat: effectiveLat,
+          lng: effectiveLng,
           lastSeen: lastReceivedAt,
           battery: effectiveHelmet?.battery ?? targetEmp.battery ?? 100,
           telemetry: builtTelemetry
         });
+
+        // Se o ESP32 reportou impacto / acidente (escala >= 60 ou 100/100), dispara Pop-up + Sirene + Registro no Histórico
+        if (isImpact) {
+          const lastAccTime = lastAccidentByDeviceRef.current.get(ipKey) || 0;
+          if (now - lastAccTime > 15000) {
+            lastAccidentByDeviceRef.current.set(ipKey, now);
+            const rawScore = Number(dados.pontuacao) || 0;
+            const computedScore = rawScore >= 60 ? Math.min(100, Math.round(rawScore)) : 100;
+            const newAccident: AccidentEvent = {
+              id: `ACC-${now}-${ipLastOctet}`,
+              employeeId: targetEmp.id,
+              employeeName: targetEmp.name,
+              timestamp: new Date(now).toLocaleString("pt-BR"),
+              aceleracaoG: builtTelemetry.aceleracaoG,
+              picoG: Math.max(builtTelemetry.picoG, builtTelemetry.aceleracaoG),
+              pontuacao: computedScore,
+              pontosMPU: builtTelemetry.pontosMPU,
+              pontosVibracao: builtTelemetry.pontosVibracao,
+              pontosSom: builtTelemetry.pontosSom,
+              giroscopioGraus: builtTelemetry.giroscopioGraus,
+              vibracao: builtTelemetry.vibracao,
+              som: builtTelemetry.som,
+              lat: effectiveLat,
+              lng: effectiveLng,
+              acknowledged: false,
+              helmetId: finalHelmetId,
+              helmetSerial: finalHelmetSerial,
+              ip: ipKey,
+              macAddress: resolvedMac,
+              department: targetEmp.department,
+              roleFunction: targetEmp.roleFunction,
+              emergencyContact: targetEmp.emergencyContact
+            };
+            void triggerAccidentWorkflow(newAccident, true);
+          }
+        }
       } else {
         // Cria uma caixa dedicada exclusiva atrelada ao IP deste ESP32 quando há mais ESP32 transmitindo do que funcionários cadastrados
         const dynamicId = `ESP-IP-${ipKey.replace(/[^a-zA-Z0-9]/g, "-")}`;
+        const dynamicName = dados.employeeName || `Operador ESP32 #${idx + 1} (IP ${ipKey})`;
+        const effectiveLat = hasValidGps ? latVal : userLocation?.[0] ?? -23.5505;
+        const effectiveLng = hasValidGps ? lngVal : userLocation?.[1] ?? -46.6333;
+
         ipToEmployeeIdRef.current.set(ipKey, dynamicId);
         activeResultEmployees.push({
           id: dynamicId,
-          name: dados.employeeName || `Operador ESP32 #${idx + 1} (IP ${ipKey})`,
+          name: dynamicName,
           roleFunction: "Operador Monitorado em Tempo Real (ESP32)",
           department: "Telemetria em Campo",
           status: isImpact ? "EMERGENCY" : "ONLINE",
-          lat: hasValidGps ? latVal : userLocation?.[0] ?? -23.5505,
-          lng: hasValidGps ? lngVal : userLocation?.[1] ?? -46.6333,
+          lat: effectiveLat,
+          lng: effectiveLng,
           lastSeen: lastReceivedAt,
           battery: effectiveHelmet?.battery ?? 100,
           assignedHelmetId: resolvedHelmetId,
           assignedHelmetSerial: resolvedHelmetSerial,
           telemetry: builtTelemetry
         });
+
+        if (isImpact) {
+          const lastAccTime = lastAccidentByDeviceRef.current.get(ipKey) || 0;
+          if (now - lastAccTime > 15000) {
+            lastAccidentByDeviceRef.current.set(ipKey, now);
+            const rawScore = Number(dados.pontuacao) || 0;
+            const computedScore = rawScore >= 60 ? Math.min(100, Math.round(rawScore)) : 100;
+            const newAccident: AccidentEvent = {
+              id: `ACC-${now}-${ipLastOctet}`,
+              employeeId: dynamicId,
+              employeeName: dynamicName,
+              timestamp: new Date(now).toLocaleString("pt-BR"),
+              aceleracaoG: builtTelemetry.aceleracaoG,
+              picoG: Math.max(builtTelemetry.picoG, builtTelemetry.aceleracaoG),
+              pontuacao: computedScore,
+              pontosMPU: builtTelemetry.pontosMPU,
+              pontosVibracao: builtTelemetry.pontosVibracao,
+              pontosSom: builtTelemetry.pontosSom,
+              giroscopioGraus: builtTelemetry.giroscopioGraus,
+              vibracao: builtTelemetry.vibracao,
+              som: builtTelemetry.som,
+              lat: effectiveLat,
+              lng: effectiveLng,
+              acknowledged: false,
+              helmetId: resolvedHelmetId,
+              helmetSerial: resolvedHelmetSerial,
+              ip: ipKey,
+              macAddress: resolvedMac,
+              department: "Telemetria em Campo",
+              roleFunction: "Operador Monitorado em Tempo Real (ESP32)"
+            };
+            void triggerAccidentWorkflow(newAccident, true);
+          }
+        }
       }
     }
 
@@ -459,18 +637,20 @@ export default function App() {
     const offlineEmployees = dbEmployees.filter((e) => !activeIds.has(e.id));
 
     setEmployees([...activeResultEmployees, ...offlineEmployees]);
-  }, [compareIpAddresses, userLocation]);
+  }, [compareIpAddresses, userLocation, triggerAccidentWorkflow]);
 
-  // Função para carregar funcionários e capacetes reais do Supabase (sem SEED DATA)
+  // Função para carregar funcionários, capacetes e histórico de ocorrências reais do Supabase (sem SEED DATA)
   const reloadEmployeesAndHelmets = useCallback(async () => {
-    const [initialEmps, initialHelmets] = await Promise.all([
+    const [initialEmps, initialHelmets, initialAccidents] = await Promise.all([
       dataService.getEmployees(),
-      dataService.getHelmets()
+      dataService.getHelmets(),
+      dataService.getAccidents()
     ]);
 
     helmetsRef.current = initialHelmets || [];
     baseEmployeesRef.current = initialEmps || [];
     setHelmets(initialHelmets || []);
+    setAccidents(initialAccidents || []);
     syncActiveEspsToState();
   }, [syncActiveEspsToState]);
 
@@ -529,24 +709,27 @@ export default function App() {
             phone: record.phone !== undefined ? record.phone : prev.phone
           }));
         }
-      } else if (table === "accident_events" && event === "INSERT") {
-        setStats((prev) => ({
-          ...prev,
-          emergenciesToday: prev.emergenciesToday + 1,
-          systemStatus: "EMERGENCY"
-        }));
-        setActivities((prev) => [
-          {
-            id: `realtime-acc-${Date.now()}`,
-            title: "Alerta de Impacto (Supabase Cloud)",
-            description: `Impacto detectado em ${record.employeeName || "Operador"} (${record.aceleracaoG}g)`,
-            timestamp: Date.now(),
-            type: "EMERGENCY",
-            employeeName: record.employeeName,
-            employeeId: record.employeeId
-          },
-          ...prev.slice(0, 19)
-        ]);
+      } else if (table === "accident_events") {
+        dataService.getAccidents().then((updatedAccs) => setAccidents(updatedAccs));
+        if (event === "INSERT" && record) {
+          setStats((prev) => ({
+            ...prev,
+            emergenciesToday: prev.emergenciesToday + 1,
+            systemStatus: "EMERGENCY"
+          }));
+          setActivities((prev) => [
+            {
+              id: `realtime-acc-${Date.now()}`,
+              title: "Alerta de Impacto (Supabase Cloud)",
+              description: `Impacto detectado em ${record.employeeName || "Operador"} (${record.aceleracaoG}g)`,
+              timestamp: Date.now(),
+              type: "EMERGENCY",
+              employeeName: record.employeeName,
+              employeeId: record.employeeId
+            },
+            ...prev.slice(0, 19)
+          ]);
+        }
       }
     });
 
@@ -856,6 +1039,8 @@ export default function App() {
   };
 
   const ignoreEmergency = (employeeId: string) => {
+    stopAccidentSiren();
+    setIsSirenMuted(true);
     if (ws.current && ws.current.readyState === WebSocket.OPEN) {
       ws.current.send(JSON.stringify({ type: "IGNORE_EMERGENCY", employeeId }));
     }
@@ -863,6 +1048,92 @@ export default function App() {
       prev.map((e) => (e.id === employeeId && e.status === "EMERGENCY" ? { ...e, status: "ONLINE" } : e))
     );
   };
+
+  // Reconhece uma ocorrência de acidente específica, silencia a sirene e atualiza Supabase + LocalStorage
+  const handleAcknowledgeAccident = useCallback(
+    async (accident: AccidentEvent) => {
+      stopAccidentSiren();
+      setIsSirenMuted(true);
+      await dataService.acknowledgeAccident(accident.id, username || currentUser.username || "operador");
+      ignoreEmergency(accident.employeeId);
+      setAccidents((prev) =>
+        prev.map((a) =>
+          a.id === accident.id
+            ? { ...a, acknowledged: true, acknowledgedBy: username || currentUser.username || "operador" }
+            : a
+        )
+      );
+      setActiveAccidentPopup((prev) => (prev && prev.id === accident.id ? null : prev));
+    },
+    [username, currentUser.username]
+  );
+
+  // Reconhece todas as ocorrências pendentes de uma só vez
+  const handleAcknowledgeAllAccidents = useCallback(async () => {
+    stopAccidentSiren();
+    setIsSirenMuted(true);
+    const pending = accidents.filter((a) => !a.acknowledged);
+    for (const acc of pending) {
+      await dataService.acknowledgeAccident(acc.id, username || currentUser.username || "operador");
+      ignoreEmergency(acc.employeeId);
+    }
+    setAccidents((prev) =>
+      prev.map((a) => ({
+        ...a,
+        acknowledged: true,
+        acknowledgedBy: a.acknowledgedBy || username || currentUser.username || "operador"
+      }))
+    );
+    setActiveAccidentPopup(null);
+  }, [accidents, username, currentUser.username]);
+
+  // Exclui uma ocorrência do histórico (Admin Master / Admin Empresa)
+  const handleDeleteAccident = useCallback(async (id: string) => {
+    await dataService.deleteAccident(id);
+    setAccidents((prev) => prev.filter((a) => a.id !== id));
+    setActiveAccidentPopup((prev) => (prev && prev.id === id ? null : prev));
+  }, []);
+
+  // Simula/Testa um Acidente Crítico (Escala 100/100) com todas as métricas dos sensores para validação imediata do Pop-up, Sirene Sonora, Histórico e E-mail
+  const handleSimulateCriticalAccident = useCallback(() => {
+    const now = Date.now();
+    const activeOnline = employees.find((e) => e.status !== "OFFLINE");
+    const targetEmp = activeOnline || employees[0];
+    const targetHelmet =
+      helmets.find(
+        (h) =>
+          (targetEmp && h.id === targetEmp.assignedHelmetId) ||
+          (targetEmp && h.assignedEmployeeId === targetEmp.id)
+      ) || helmets[0];
+
+    const simulatedAccident: AccidentEvent = {
+      id: `ACC-${now}`,
+      employeeId: targetEmp?.id || "ESP-OPERADOR-01",
+      employeeName: targetEmp?.name || currentUser.firstName || username || "Operador Monitorado ESP32",
+      timestamp: new Date(now).toLocaleString("pt-BR"),
+      aceleracaoG: 4.82,
+      picoG: 6.45,
+      pontuacao: 100,
+      pontosMPU: 50,
+      pontosVibracao: 30,
+      pontosSom: 20,
+      giroscopioGraus: 142.8,
+      vibracao: true,
+      som: true,
+      lat: targetEmp?.lat || userLocation?.[0] || -23.55052,
+      lng: targetEmp?.lng || userLocation?.[1] || -46.633308,
+      acknowledged: false,
+      helmetId: targetHelmet?.id || targetEmp?.assignedHelmetId || "ESP-CAP-01",
+      helmetSerial: targetHelmet?.serialNumber || targetEmp?.assignedHelmetSerial || "CAP-ESP32-ATIVO",
+      ip: targetEmp?.telemetry?.ip || "192.168.0.101",
+      macAddress: targetEmp?.telemetry?.macAddress || targetHelmet?.macAddress || "ESP32-WIFI",
+      department: targetEmp?.department || currentUser.department || "Operações Industriais",
+      roleFunction: targetEmp?.roleFunction || currentUser.position || "Operador de Campo",
+      emergencyContact: targetEmp?.emergencyContact || currentUser.phone || ""
+    };
+
+    void triggerAccidentWorkflow(simulatedAccident, false);
+  }, [employees, helmets, currentUser, username, userLocation, triggerAccidentWorkflow]);
 
   const reloadEmployees = async () => {
     await reloadEmployeesAndHelmets();
@@ -981,6 +1252,50 @@ export default function App() {
         </div>
       )}
 
+      {/* Pop-up Global de Alerta de Acidente em Tempo Real (com Sirene Sonora, Métricas 100/100 e Notificação Resend) */}
+      <AccidentAlertPopup
+        accident={activeAccidentPopup}
+        isSirenMuted={isSirenMuted}
+        emailSending={accidentEmailStatus.sending}
+        emailSent={accidentEmailStatus.sent}
+        emailStatusMessage={accidentEmailStatus.message}
+        defaultRecipientEmail={currentUser.email || ""}
+        onToggleMuteSiren={() => {
+          if (isSirenMuted) {
+            startAccidentSiren();
+            setIsSirenMuted(false);
+          } else {
+            stopAccidentSiren();
+            setIsSirenMuted(true);
+          }
+        }}
+        onAcknowledge={(acc) => {
+          void handleAcknowledgeAccident(acc);
+        }}
+        onClose={() => {
+          stopAccidentSiren();
+          setIsSirenMuted(true);
+          setActiveAccidentPopup(null);
+        }}
+        onViewOnMap={(empId) => {
+          stopAccidentSiren();
+          setIsSirenMuted(true);
+          setActiveAccidentPopup(null);
+          if (empId) setSelectedEmployeeId(empId);
+          setView("MAP");
+        }}
+        onOpenHistoryTab={() => {
+          stopAccidentSiren();
+          setIsSirenMuted(true);
+          setActiveAccidentPopup(null);
+          setView("HOME");
+          setDashboardTab("OCORRENCIAS");
+        }}
+        onSendEmailAlert={async (acc, customEmail) => {
+          await handleSendAccidentEmail(acc, customEmail);
+        }}
+      />
+
       {view === "HOME" ? (
         <Dashboard 
           username={username}
@@ -989,6 +1304,25 @@ export default function App() {
           helmets={helmets}
           stats={stats}
           activities={activities}
+          accidents={accidents}
+          activeDashboardTab={dashboardTab}
+          onChangeDashboardTab={setDashboardTab}
+          onAcknowledgeAccident={handleAcknowledgeAccident}
+          onAcknowledgeAllAccidents={handleAcknowledgeAllAccidents}
+          onInspectAccidentPopup={(acc) => {
+            setAccidentEmailStatus({
+              sending: false,
+              sent: Boolean(acc.emailNotified),
+              message: acc.emailNotified ? "E-mail de alerta já enviado anteriormente para esta ocorrência." : ""
+            });
+            setIsSirenMuted(true);
+            setActiveAccidentPopup(acc);
+          }}
+          onSendAccidentEmail={async (acc) => {
+            await handleSendAccidentEmail(acc, currentUser.email);
+          }}
+          onSimulateCriticalAccident={handleSimulateCriticalAccident}
+          onDeleteAccident={handleDeleteAccident}
           currentUser={currentUser}
           onNavigateToMap={(empId?: string) => {
             if (empId) setSelectedEmployeeId(empId);

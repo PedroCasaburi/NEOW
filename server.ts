@@ -1012,6 +1012,104 @@ async function startServer() {
     }
   });
 
+  // ============================================================
+  // CANAL DEDICADO RESEND: ALERTA DE ACIDENTE POR E-MAIL (/api/resend/accident-alert)
+  // ============================================================
+  app.post("/api/resend/accident-alert", async (req, res) => {
+    try {
+      const { accident, recipients } = req.body || {};
+      if (!accident || !accident.id) {
+        return res.status(400).json({
+          success: false,
+          message: "Dados da ocorrência de acidente não informados."
+        });
+      }
+
+      const recipientSet = new Set<string>();
+      if (Array.isArray(recipients)) {
+        for (const r of recipients) {
+          if (typeof r === "string" && r.includes("@")) {
+            recipientSet.add(r.trim().toLowerCase());
+          }
+        }
+      } else if (typeof recipients === "string" && recipients.includes("@")) {
+        recipientSet.add(recipients.trim().toLowerCase());
+      }
+
+      if (supabase) {
+        try {
+          const { data: adminUsers } = await supabase
+            .from("users")
+            .select("email, role, active")
+            .eq("active", true)
+            .in("role", ["MASTER", "COMPANY_ADMIN"]);
+          if (adminUsers) {
+            for (const u of adminUsers) {
+              if (u.email && u.email.includes("@") && !u.email.endsWith("@industrial.com")) {
+                recipientSet.add(u.email.trim().toLowerCase());
+              }
+            }
+          }
+        } catch {}
+      }
+
+      for (const u of users) {
+        if (u.email && u.email.includes("@") && !u.email.endsWith("@industrial.com")) {
+          recipientSet.add(u.email.trim().toLowerCase());
+        }
+      }
+
+      const targetEmails = Array.from(recipientSet);
+      if (targetEmails.length === 0) {
+        return res.status(400).json({
+          success: false,
+          message: "Nenhum endereço de e-mail destinatário válido encontrado."
+        });
+      }
+
+      const pontuacao = Number(accident.pontuacao ?? 100);
+      const subject = `[ALERTA DE ACIDENTE ${pontuacao}/100] Operador: ${accident.employeeName || "Operador"} • Capacete: ${accident.helmetId || "ESP32"}`;
+
+      if (resend) {
+        const emailRes = await resend.emails.send({
+          from: resendFromEmail,
+          to: targetEmails,
+          subject,
+          html: `<h2>🚨 Alerta de Acidente Detectado (${pontuacao}/100)</h2>
+            <p><strong>Protocolo:</strong> ${accident.id}</p>
+            <p><strong>Operador:</strong> ${accident.employeeName} (${accident.employeeId})</p>
+            <p><strong>Capacete 1:1:</strong> ${accident.helmetId || "N/A"} (${accident.helmetSerial || "N/A"}) • IP: ${accident.ip || "N/A"}</p>
+            <p><strong>Aceleração / Pico:</strong> ${Number(accident.aceleracaoG || 0).toFixed(2)}G / ${Number(accident.picoG || 0).toFixed(2)}G</p>
+            <p><strong>Vibração SW-420:</strong> ${accident.vibracao ? "DETECTADA" : "Normal"} | <strong>Som FC-04:</strong> ${accident.som ? "DETECTADO" : "Normal"}</p>
+            <p><strong>Data/Hora:</strong> ${accident.timestamp}</p>`
+        });
+        if (emailRes.error) {
+          return res.status(502).json({
+            success: false,
+            message: `Erro Resend: ${emailRes.error.message || "Falha no envio"}`
+          });
+        }
+        return res.json({
+          success: true,
+          emailSent: true,
+          recipients: targetEmails,
+          message: `Alerta de acidente enviado por e-mail para: ${targetEmails.join(", ")}`
+        });
+      }
+
+      console.log(`[Resend Dev] Simulação de envio de alerta de acidente (${accident.id}) para: ${targetEmails.join(", ")}`);
+      return res.json({
+        success: true,
+        emailSent: false,
+        recipients: targetEmails,
+        message: `Alerta registrado para ${targetEmails.join(", ")} (configure RESEND_API_KEY para envio externo).`
+      });
+    } catch (err) {
+      console.error("[Accident-Alert] Erro interno:", err);
+      return res.status(500).json({ success: false, message: "Erro interno ao enviar alerta de acidente." });
+    }
+  });
+
   app.get("/api/stats", (_req, res) => {
     res.json(getSystemStats());
   });
