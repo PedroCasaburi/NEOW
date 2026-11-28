@@ -81,7 +81,10 @@ async function parseRequestBody(req: VercelRequest): Promise<any> {
 }
 
 function buildAccidentEmailHtml(acc: any): string {
-  const dateStr = new Date(Number(acc.timestamp) || Date.now()).toLocaleString("pt-BR");
+  const parsedTime = Number(acc.timestamp);
+  const dateStr = !isNaN(parsedTime) && parsedTime > 0
+    ? new Date(parsedTime).toLocaleString("pt-BR")
+    : String(acc.timestamp || new Date().toLocaleString("pt-BR"));
   const score = Number(acc.pontuacao) || 100;
   const accelG = Number(acc.aceleracaoG || 0).toFixed(2);
   const picoG = Number(acc.picoG || acc.aceleracaoG || 0).toFixed(2);
@@ -187,8 +190,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
     }
 
-    // Busca também e-mails reais dos administradores ativos no Supabase
-    if (supabase && emailSet.size === 0) {
+    // SEMPRE busca e inclui todos os e-mails reais dos Administradores ativos (MASTER e COMPANY_ADMIN) cadastrados no Supabase
+    if (supabase) {
       try {
         const { data: dbUsers } = await supabase
           .from("users")

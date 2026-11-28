@@ -1015,6 +1015,72 @@ async function startServer() {
   // ============================================================
   // CANAL DEDICADO RESEND: ALERTA DE ACIDENTE POR E-MAIL (/api/resend/accident-alert)
   // ============================================================
+  const buildServerAccidentEmailHtml = (acc: any): string => {
+    const parsedTime = Number(acc.timestamp);
+    const dateStr = !isNaN(parsedTime) && parsedTime > 0
+      ? new Date(parsedTime).toLocaleString("pt-BR")
+      : String(acc.timestamp || new Date().toLocaleString("pt-BR"));
+    const score = Number(acc.pontuacao ?? 100);
+    const accelG = Number(acc.aceleracaoG || 0).toFixed(2);
+    const picoG = Number(acc.picoG || acc.aceleracaoG || 0).toFixed(2);
+    const lat = Number(acc.lat || 0).toFixed(6);
+    const lng = Number(acc.lng || 0).toFixed(6);
+    const mapsLink = `https://www.google.com/maps?q=${lat},${lng}`;
+
+    return `<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>ALERTA CRÍTICO DE ACIDENTE - Industrial Safety Monitor</title></head>
+<body style="margin:0;padding:0;background-color:#09090b;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#f4f4f5;">
+  <table width="100%" border="0" cellspacing="0" cellpadding="0" style="background-color:#09090b;padding:32px 16px;">
+    <tr><td align="center">
+      <table width="100%" border="0" cellspacing="0" cellpadding="0" style="max-width:600px;background-color:#18181b;border:2px solid #ef4444;border-radius:16px;overflow:hidden;">
+        <tr>
+          <td style="background:linear-gradient(135deg,#7f1d1d 0%,#991b1b 100%);padding:24px;border-bottom:2px solid #ef4444;text-align:center;">
+            <div style="display:inline-block;background-color:rgba(255,255,255,0.15);border:1px solid rgba(255,255,255,0.35);border-radius:999px;padding:6px 16px;margin-bottom:10px;">
+              <span style="color:#ffffff;font-weight:800;font-size:12px;letter-spacing:1.5px;text-transform:uppercase;">🚨 ALERTA CRÍTICO DE ACIDENTE EM CAMPO</span>
+            </div>
+            <h1 style="color:#ffffff;margin:0;font-size:22px;font-weight:800;">Impacto Severo Detectado (${score}/100)</h1>
+            <p style="color:#fecaca;margin:6px 0 0 0;font-size:13px;">Protocolo: ${acc.id || "ACC-LIVE"} • ${dateStr}</p>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:28px;">
+            <p style="color:#e4e4e7;font-size:14px;line-height:1.6;margin-top:0;">
+              O <strong>Industrial Safety Monitor (COI)</strong> detectou um evento crítico de impacto no capacete inteligente ESP32. Confira imediatamente as métricas registradas:
+            </p>
+            <div style="background-color:#09090b;border:1px solid rgba(239,68,68,0.4);border-radius:12px;padding:18px;margin:20px 0;">
+              <h3 style="margin:0 0 12px 0;color:#facc15;font-size:12px;text-transform:uppercase;letter-spacing:1px;">1. Identificação 1:1 (Operador & Capacete ESP32)</h3>
+              <table width="100%" style="font-size:13px;color:#d4d4d8;border-collapse:collapse;">
+                <tr><td style="padding:4px 0;color:#a1a1aa;">Operador:</td><td style="padding:4px 0;font-weight:700;color:#ffffff;">${acc.employeeName || "Operador"} (${acc.employeeId || "N/D"})</td></tr>
+                <tr><td style="padding:4px 0;color:#a1a1aa;">Setor / Função:</td><td style="padding:4px 0;">${acc.department || "Operação"} • ${acc.roleFunction || "Campo"}</td></tr>
+                <tr><td style="padding:4px 0;color:#a1a1aa;">Capacete EPI:</td><td style="padding:4px 0;font-family:monospace;color:#facc15;">${acc.helmetId || "ESP32"} (${acc.helmetSerial || "S/N"})</td></tr>
+                <tr><td style="padding:4px 0;color:#a1a1aa;">IP / MAC do ESP32:</td><td style="padding:4px 0;font-family:monospace;">IP: ${acc.ip || "N/D"} • MAC: ${acc.macAddress || "N/D"}</td></tr>
+              </table>
+            </div>
+            <div style="background-color:#09090b;border:1px solid rgba(255,255,255,0.1);border-radius:12px;padding:18px;margin:20px 0;">
+              <h3 style="margin:0 0 12px 0;color:#ef4444;font-size:12px;text-transform:uppercase;letter-spacing:1px;">2. Telemetria Multissensorial do Acidente</h3>
+              <table width="100%" style="font-size:13px;color:#d4d4d8;border-collapse:collapse;">
+                <tr><td style="padding:4px 0;color:#a1a1aa;">Escala de Severidade:</td><td style="padding:4px 0;font-weight:800;color:#ef4444;font-size:15px;">${score} / 100 pontos</td></tr>
+                <tr><td style="padding:4px 0;color:#a1a1aa;">Aceleração de Impacto (MPU6050):</td><td style="padding:4px 0;font-weight:700;color:#ffffff;">${accelG} G (Pico Máximo: ${picoG} G)</td></tr>
+                <tr><td style="padding:4px 0;color:#a1a1aa;">Vibração Mecânica (SW-420):</td><td style="padding:4px 0;font-weight:700;color:${acc.vibracao ? "#ef4444" : "#a1a1aa"};">${acc.vibracao ? "DETECTADA (POSITIVO)" : "Não detectada"}</td></tr>
+                <tr><td style="padding:4px 0;color:#a1a1aa;">Estampido Acústico (FC-04):</td><td style="padding:4px 0;font-weight:700;color:${acc.som ? "#60a5fa" : "#a1a1aa"};">${acc.som ? "SOM DE IMPACTO ATIVO" : "Normal"}</td></tr>
+                <tr><td style="padding:4px 0;color:#a1a1aa;">Coordenadas GPS (NEO-6M):</td><td style="padding:4px 0;font-family:monospace;">${lat}, ${lng}</td></tr>
+              </table>
+            </div>
+            <div style="text-align:center;margin:24px 0 8px 0;">
+              <a href="${mapsLink}" target="_blank" style="display:inline-block;background-color:#eab308;color:#000000;font-weight:800;font-size:13px;text-decoration:none;padding:12px 24px;border-radius:10px;text-transform:uppercase;letter-spacing:0.5px;">
+                📍 Abrir Localização do Acidente no Google Maps
+              </a>
+            </div>
+          </td>
+        </tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>`;
+  };
+
   app.post("/api/resend/accident-alert", async (req, res) => {
     try {
       const { accident, recipients } = req.body || {};
@@ -1028,14 +1094,15 @@ async function startServer() {
       const recipientSet = new Set<string>();
       if (Array.isArray(recipients)) {
         for (const r of recipients) {
-          if (typeof r === "string" && r.includes("@")) {
+          if (typeof r === "string" && r.includes("@") && !r.toLowerCase().endsWith("@industrial.com")) {
             recipientSet.add(r.trim().toLowerCase());
           }
         }
-      } else if (typeof recipients === "string" && recipients.includes("@")) {
+      } else if (typeof recipients === "string" && recipients.includes("@") && !recipients.toLowerCase().endsWith("@industrial.com")) {
         recipientSet.add(recipients.trim().toLowerCase());
       }
 
+      // Sempre inclui todos os Administradores ativos (MASTER e COMPANY_ADMIN) do Supabase
       if (supabase) {
         try {
           const { data: adminUsers } = await supabase
@@ -1045,7 +1112,7 @@ async function startServer() {
             .in("role", ["MASTER", "COMPANY_ADMIN"]);
           if (adminUsers) {
             for (const u of adminUsers) {
-              if (u.email && u.email.includes("@") && !u.email.endsWith("@industrial.com")) {
+              if (u.email && u.email.includes("@") && !u.email.toLowerCase().endsWith("@industrial.com")) {
                 recipientSet.add(u.email.trim().toLowerCase());
               }
             }
@@ -1053,35 +1120,37 @@ async function startServer() {
         } catch {}
       }
 
+      // Inclui também Administradores em memória local (MASTER e COMPANY_ADMIN)
       for (const u of users) {
-        if (u.email && u.email.includes("@") && !u.email.endsWith("@industrial.com")) {
+        if (
+          u.active !== false &&
+          (u.role === "MASTER" || u.role === "COMPANY_ADMIN") &&
+          u.email &&
+          u.email.includes("@") &&
+          !u.email.toLowerCase().endsWith("@industrial.com")
+        ) {
           recipientSet.add(u.email.trim().toLowerCase());
         }
       }
 
       const targetEmails = Array.from(recipientSet);
       if (targetEmails.length === 0) {
-        return res.status(400).json({
-          success: false,
-          message: "Nenhum endereço de e-mail destinatário válido encontrado."
+        return res.status(200).json({
+          success: true,
+          emailSent: false,
+          message: "Ocorrência registrada. Cadastre um e-mail válido em um usuário Administrador para envio externo."
         });
       }
 
       const pontuacao = Number(accident.pontuacao ?? 100);
-      const subject = `[ALERTA DE ACIDENTE ${pontuacao}/100] Operador: ${accident.employeeName || "Operador"} • Capacete: ${accident.helmetId || "ESP32"}`;
+      const subject = `🚨 [ALERTA DE ACIDENTE ${pontuacao}/100] Operador ${accident.employeeName || accident.employeeId} - Industrial Safety Monitor`;
 
       if (resend) {
         const emailRes = await resend.emails.send({
           from: resendFromEmail,
           to: targetEmails,
           subject,
-          html: `<h2>🚨 Alerta de Acidente Detectado (${pontuacao}/100)</h2>
-            <p><strong>Protocolo:</strong> ${accident.id}</p>
-            <p><strong>Operador:</strong> ${accident.employeeName} (${accident.employeeId})</p>
-            <p><strong>Capacete 1:1:</strong> ${accident.helmetId || "N/A"} (${accident.helmetSerial || "N/A"}) • IP: ${accident.ip || "N/A"}</p>
-            <p><strong>Aceleração / Pico:</strong> ${Number(accident.aceleracaoG || 0).toFixed(2)}G / ${Number(accident.picoG || 0).toFixed(2)}G</p>
-            <p><strong>Vibração SW-420:</strong> ${accident.vibracao ? "DETECTADA" : "Normal"} | <strong>Som FC-04:</strong> ${accident.som ? "DETECTADO" : "Normal"}</p>
-            <p><strong>Data/Hora:</strong> ${accident.timestamp}</p>`
+          html: buildServerAccidentEmailHtml(accident)
         });
         if (emailRes.error) {
           return res.status(502).json({
@@ -1093,16 +1162,16 @@ async function startServer() {
           success: true,
           emailSent: true,
           recipients: targetEmails,
-          message: `Alerta de acidente enviado por e-mail para: ${targetEmails.join(", ")}`
+          message: `Alerta de acidente enviado por e-mail para os Administradores: ${targetEmails.join(", ")}`
         });
       }
 
-      console.log(`[Resend Dev] Simulação de envio de alerta de acidente (${accident.id}) para: ${targetEmails.join(", ")}`);
+      console.log(`[Resend Dev] Simulação de envio de alerta de acidente (${accident.id}) de ${resendFromEmail} para Administradores: ${targetEmails.join(", ")}`);
       return res.json({
         success: true,
         emailSent: false,
         recipients: targetEmails,
-        message: `Alerta registrado para ${targetEmails.join(", ")} (configure RESEND_API_KEY para envio externo).`
+        message: `Alerta registrado para os Administradores (${targetEmails.join(", ")}).`
       });
     } catch (err) {
       console.error("[Accident-Alert] Erro interno:", err);

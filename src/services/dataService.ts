@@ -30,21 +30,21 @@ import {
   getResendAccidentAlertEndpoints,
   getResendApiBaseUrl
 } from "./apiConfig";
-import { 
-  Employee, 
-  Helmet, 
-  UserRecord, 
-  SafetyGuideline, 
+import {
+  Employee,
+  Helmet,
+  UserRecord,
+  SafetyGuideline,
   AccidentEvent,
   UserProfile,
   UserRole,
   AppSetting,
   ActiveSession
 } from "../types";
-import { 
-  hashPassword, 
-  verifyPassword, 
-  createAuditLog, 
+import {
+  hashPassword,
+  verifyPassword,
+  createAuditLog,
   SecurityAuditRecord,
   maskCPF,
   sanitizeInput,
@@ -224,7 +224,7 @@ async function purgeAllLegacySeedData() {
       saveToStorage("ism_accidents", localAccidents);
       localStorage.removeItem("ism_guidelines");
       localStorage.setItem("ism_seed_purged_v4", "true");
-    } catch {}
+    } catch { }
   }
 
   if (supabase) {
@@ -235,7 +235,7 @@ async function purgeAllLegacySeedData() {
         supabase.from("employees").delete().in("matricula", ["IND-1044", "IND-1045", "IND-1046", "IND-1047", "IND-1048"]),
         supabase.from("users").delete().in("email", ["adminmaster@industrial.com", "gbxm.seguranca@industrial.com", "visualizador@industrial.com"])
       ]);
-    } catch {}
+    } catch { }
   }
 }
 void purgeAllLegacySeedData();
@@ -859,7 +859,7 @@ export const dataService = {
             ip: d.ip
           }));
         }
-      } catch {}
+      } catch { }
     }
     return getFromStorage<SecurityAuditRecord[]>("ism_audit_logs", []);
   },
@@ -879,7 +879,7 @@ export const dataService = {
           target: record.target,
           details: record.details
         });
-      } catch {}
+      } catch { }
     }
   },
 
@@ -917,7 +917,7 @@ export const dataService = {
     const session = this.getStoredSession();
     try {
       localStorage.removeItem(SESSION_STORAGE_KEY);
-    } catch {}
+    } catch { }
     if (session && reason) {
       await this.recordAudit("SESSION_EXPIRED", session.username, undefined, reason);
     }
@@ -1073,7 +1073,7 @@ export const dataService = {
           }
           return { allowed: true, currentRole: dbRole };
         }
-      } catch {}
+      } catch { }
     }
 
     if (session && allowedRoles.includes(session.role)) {
@@ -1226,8 +1226,8 @@ export const dataService = {
       const normalizedNewEmail = user.email.trim().toLowerCase();
       const duplicateEmailUser = localUsers.find(
         u => u.email && u.email.trim().toLowerCase() === normalizedNewEmail &&
-             (user.username ? u.username !== user.username : true) &&
-             (user.id ? u.id !== user.id : true)
+          (user.username ? u.username !== user.username : true) &&
+          (user.id ? u.id !== user.id : true)
       );
       if (duplicateEmailUser && (actor === "register" || existingIndex < 0)) {
         return {
@@ -1238,8 +1238,8 @@ export const dataService = {
     }
 
     if (existingIndex >= 0) {
-      savedRecord = { 
-        ...localUsers[existingIndex], 
+      savedRecord = {
+        ...localUsers[existingIndex],
         ...user,
         password: securePassword || localUsers[existingIndex].password,
         cpf: secureCpf || localUsers[existingIndex].cpf
@@ -1373,10 +1373,10 @@ export const dataService = {
     saveToStorage("ism_users", updatedUsers);
     notifyRealtimeListeners("users", existingIndex >= 0 ? "UPDATE" : "INSERT", savedRecord);
 
-    return { 
-      success: true, 
-      message: existingIndex >= 0 ? "Usuário atualizado com sucesso no Supabase!" : "Novo usuário cadastrado com sucesso no Supabase!", 
-      data: savedRecord 
+    return {
+      success: true,
+      message: existingIndex >= 0 ? "Usuário atualizado com sucesso no Supabase!" : "Novo usuário cadastrado com sucesso no Supabase!",
+      data: savedRecord
     };
   },
 
@@ -1472,8 +1472,8 @@ export const dataService = {
             const resolvedStatus = resolvedEmpId
               ? "IN_USE"
               : h.status === "IN_USE"
-              ? "AVAILABLE"
-              : h.status;
+                ? "AVAILABLE"
+                : h.status;
             return {
               id: h.id,
               serialNumber: h.serial_number,
@@ -1510,8 +1510,8 @@ export const dataService = {
     const index = helmets.findIndex(h => h.id === helmet.id);
     const sanitizedAssignedEmp =
       helmet.assignedEmployeeId &&
-      helmet.assignedEmployeeId !== "none" &&
-      helmet.assignedEmployeeId.trim() !== ""
+        helmet.assignedEmployeeId !== "none" &&
+        helmet.assignedEmployeeId.trim() !== ""
         ? helmet.assignedEmployeeId.trim()
         : null;
 
@@ -1520,8 +1520,8 @@ export const dataService = {
     const resolvedStatus = sanitizedAssignedEmp
       ? "IN_USE"
       : helmet.status === "IN_USE"
-      ? "AVAILABLE"
-      : helmet.status || "AVAILABLE";
+        ? "AVAILABLE"
+        : helmet.status || "AVAILABLE";
 
     const targetEmpObj = sanitizedAssignedEmp
       ? employees.find(e => e.id === sanitizedAssignedEmp)
@@ -1664,10 +1664,10 @@ export const dataService = {
     notifyRealtimeListeners("helmets", index >= 0 ? "UPDATE" : "INSERT", cleanedHelmet);
     notifyRealtimeListeners("employees", "UPDATE", { helmetId: cleanedHelmet.id });
 
-    return { 
-      success: true, 
-      message: index >= 0 ? "Capacete atualizado e vínculo 1:1 sincronizado no Supabase!" : "Capacete cadastrado e vínculo 1:1 sincronizado no Supabase!", 
-      data: cleanedHelmet 
+    return {
+      success: true,
+      message: index >= 0 ? "Capacete atualizado e vínculo 1:1 sincronizado no Supabase!" : "Capacete cadastrado e vínculo 1:1 sincronizado no Supabase!",
+      data: cleanedHelmet
     };
   },
 
@@ -1775,8 +1775,8 @@ export const dataService = {
     const index = employees.findIndex(e => e.id === employee.id);
     const sanitizedHelmetId =
       employee.assignedHelmetId &&
-      employee.assignedHelmetId !== "none" &&
-      employee.assignedHelmetId.trim() !== ""
+        employee.assignedHelmetId !== "none" &&
+        employee.assignedHelmetId.trim() !== ""
         ? employee.assignedHelmetId.trim()
         : null;
 
@@ -1929,10 +1929,10 @@ export const dataService = {
     notifyRealtimeListeners("employees", index >= 0 ? "UPDATE" : "INSERT", cleanedEmployee);
     notifyRealtimeListeners("helmets", "UPDATE", { employeeId: cleanedEmployee.id });
 
-    return { 
-      success: true, 
-      message: index >= 0 ? "Operador atualizado e vínculo 1:1 sincronizado no Supabase!" : "Operador cadastrado e vínculo 1:1 sincronizado no Supabase!", 
-      data: cleanedEmployee 
+    return {
+      success: true,
+      message: index >= 0 ? "Operador atualizado e vínculo 1:1 sincronizado no Supabase!" : "Operador cadastrado e vínculo 1:1 sincronizado no Supabase!",
+      data: cleanedEmployee
     };
   },
 
@@ -2132,14 +2132,53 @@ export const dataService = {
     customRecipients?: string[]
   ): Promise<{ success: boolean; emailSent: boolean; message: string }> {
     const endpoints = getResendAccidentAlertEndpoints();
-    const localUsers = getFromStorage<UserRecord[]>("ism_users", EMPTY_USERS);
-    const adminEmails = localUsers
-      .filter((u) => u.active !== false && u.email && !u.email.endsWith("@industrial.com"))
-      .map((u) => u.email.trim().toLowerCase());
+    const emailSet = new Set<string>();
 
-    const recipients = Array.from(
-      new Set([...(customRecipients || []).filter(Boolean), ...adminEmails])
-    );
+    // 1. E-mail informado explicitamente no Pop-up (sob demanda)
+    for (const r of customRecipients || []) {
+      const clean = (r || "").trim().toLowerCase();
+      if (clean && clean.includes("@") && !clean.endsWith("@industrial.com")) {
+        emailSet.add(clean);
+      }
+    }
+
+    // 2. E-mails dos usuários cadastrados como Administradores (MASTER e COMPANY_ADMIN) no LocalStorage
+    const localUsers = getFromStorage<UserRecord[]>("ism_users", EMPTY_USERS);
+    for (const u of localUsers) {
+      const clean = (u.email || "").trim().toLowerCase();
+      if (
+        u.active !== false &&
+        (u.role === "MASTER" || u.role === "COMPANY_ADMIN") &&
+        clean &&
+        clean.includes("@") &&
+        !clean.endsWith("@industrial.com")
+      ) {
+        emailSet.add(clean);
+      }
+    }
+
+    // 3. E-mails dos usuários cadastrados como Administradores (MASTER e COMPANY_ADMIN) no Supabase
+    if (supabase) {
+      try {
+        const { data: dbAdmins } = await supabase
+          .from("users")
+          .select("email, role, active")
+          .eq("active", true)
+          .in("role", ["MASTER", "COMPANY_ADMIN"]);
+        if (Array.isArray(dbAdmins)) {
+          for (const u of dbAdmins) {
+            const clean = String(u.email || "").trim().toLowerCase();
+            if (clean && clean.includes("@") && !clean.endsWith("@industrial.com")) {
+              emailSet.add(clean);
+            }
+          }
+        }
+      } catch (e) {
+        console.warn("[dataService] Aviso ao consultar e-mails de administradores no Supabase:", e);
+      }
+    }
+
+    const recipients = Array.from(emailSet);
 
     for (const endpoint of endpoints) {
       try {
@@ -2155,7 +2194,7 @@ export const dataService = {
             return {
               success: true,
               emailSent: Boolean(data.emailSent),
-              message: data.message || "Alerta de acidente enviado por e-mail com sucesso!"
+              message: data.message || "Alerta de acidente enviado por e-mail aos Administradores com sucesso!"
             };
           } else if (data.message) {
             return {
@@ -2243,7 +2282,7 @@ export const dataService = {
             if (data.resetToken) {
               try {
                 sessionStorage.setItem(`ism_reset_token_${normalizedEmail}`, data.resetToken);
-              } catch {}
+              } catch { }
             }
             if (data.demoOtp) {
               const resets = getFromStorage<any[]>("ism_password_resets", []);
@@ -2309,9 +2348,9 @@ export const dataService = {
 
       // Verificação explícita: informar caso o e-mail não possua cadastro
       if (!userFound) {
-        return { 
-          success: false, 
-          message: "O e-mail informado não possui cadastro no sistema. Verifique o endereço ou entre em contato com o administrador." 
+        return {
+          success: false,
+          message: "O e-mail informado não possui cadastro no sistema. Verifique o endereço ou entre em contato com o administrador."
         };
       }
 
@@ -2359,9 +2398,9 @@ export const dataService = {
         "color: #eab308; font-weight: bold;"
       );
 
-      return { 
-        success: true, 
-        message: "Código de verificação enviado com sucesso para o e-mail cadastrado." 
+      return {
+        success: true,
+        message: "Código de verificação enviado com sucesso para o e-mail cadastrado."
       };
     } catch (fallbackErr) {
       console.error("[dataService] Erro ao processar solicitação de recuperação:", fallbackErr);
@@ -2375,7 +2414,7 @@ export const dataService = {
     let resetToken = "";
     try {
       resetToken = sessionStorage.getItem(`ism_reset_token_${normalizedEmail}`) || "";
-    } catch {}
+    } catch { }
 
     // Utiliza EXCLUSIVAMENTE a API dedicada ao Resend (/api/resend/reset-password e /api/auth/reset-password).
     // Jamais utiliza VITE_API_URL (que é dedicada ao túnel ngrok dos sensores ESP32).
@@ -2400,7 +2439,7 @@ export const dataService = {
           if (res.ok && data.success) {
             try {
               sessionStorage.removeItem(`ism_reset_token_${normalizedEmail}`);
-            } catch {}
+            } catch { }
 
             const log = createAuditLog("PASSWORD_RESET", normalizedEmail, undefined, "Senha redefinida com sucesso via OTP");
             const logs = getFromStorage<SecurityAuditRecord[]>("ism_audit_logs", []);
@@ -2419,7 +2458,7 @@ export const dataService = {
                     last_password_change: new Date().toISOString()
                   })
                   .ilike("email", normalizedEmail);
-              } catch {}
+              } catch { }
             }
 
             const localUsers = getFromStorage<UserRecord[]>("ism_users", EMPTY_USERS);
@@ -2465,7 +2504,7 @@ export const dataService = {
               const hashBuffer = await crypto.subtle.digest("SHA-256", saltData);
               const bytes = new Uint8Array(hashBuffer);
               expectedHash2 = Array.from(bytes).map(b => b.toString(16).padStart(2, "0")).join("");
-            } catch {}
+            } catch { }
 
             if (resets[0].code_hash === expectedHash1 || resets[0].code_hash === expectedHash2) {
               codeValid = true;
@@ -2481,10 +2520,10 @@ export const dataService = {
       if (!codeValid) {
         const localResets = getFromStorage<any[]>("ism_password_resets", []);
         const now = Date.now();
-        const activeIdx = localResets.findIndex(r => 
-          r.email === normalizedEmail && 
-          !r.used && 
-          r.expires_at > now && 
+        const activeIdx = localResets.findIndex(r =>
+          r.email === normalizedEmail &&
+          !r.used &&
+          r.expires_at > now &&
           (r.code === cleanCode || r.code_hash === cleanCode)
         );
 
@@ -2506,7 +2545,7 @@ export const dataService = {
         try {
           await supabase
             .from("users")
-            .update({ 
+            .update({
               password: securePassword,
               last_password_change: new Date().toISOString()
             })

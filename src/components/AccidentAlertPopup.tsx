@@ -58,12 +58,18 @@ export default function AccidentAlertPopup({
 
   if (!accident) return null;
 
-  const formattedTime = new Date(accident.timestamp).toLocaleTimeString("pt-BR", {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit"
-  });
-  const formattedDate = new Date(accident.timestamp).toLocaleDateString("pt-BR");
+  const parsedTs = Number(accident.timestamp);
+  const validDate = !isNaN(parsedTs) && parsedTs > 0 ? new Date(parsedTs) : new Date();
+  const formattedTime = !isNaN(parsedTs) && parsedTs > 0
+    ? validDate.toLocaleTimeString("pt-BR", {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit"
+      })
+    : String(accident.timestamp || validDate.toLocaleString("pt-BR"));
+  const formattedDate = !isNaN(parsedTs) && parsedTs > 0
+    ? validDate.toLocaleDateString("pt-BR")
+    : "";
   const isMaxScale = accident.pontuacao >= 100;
 
   return (
@@ -105,7 +111,7 @@ export default function AccidentAlertPopup({
                 </h2>
                 <p className="text-xs text-red-200 flex items-center gap-1.5 mt-0.5 font-mono">
                   <Clock className="w-3.5 h-3.5" />
-                  Registrado em {formattedDate} às <strong>{formattedTime}</strong>
+                  Registrado {formattedDate ? `em ${formattedDate} às ` : "em "}<strong>{formattedTime}</strong>
                 </p>
               </div>
             </div>
@@ -256,30 +262,40 @@ export default function AccidentAlertPopup({
               </div>
             </div>
 
-            {/* Barra de Notificação por E-mail (Resend) */}
+            {/* Barra de Notificação por E-mail aos Administradores (Resend) */}
             <div className="bg-zinc-900/90 border border-white/10 rounded-xl p-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5">
                   <Mail className="w-4 h-4 text-yellow-500 shrink-0" />
                   <div className="text-xs">
                     <span className="font-bold text-zinc-200 block">
-                      Notificação de Emergência por E-mail (Resend • suporte@mail.institutoicode.com.br)
+                      Notificação aos Administradores (Industrial Safety Monitor &lt;suporte@mail.institutoicode.com.br&gt;)
                     </span>
                     <span className="text-[11px] text-zinc-400">
                       {emailStatus?.sending
-                        ? "Disparando relatório crítico do acidente por e-mail..."
-                        : emailStatus?.message || "Pronto para notificar equipe de segurança por e-mail."}
+                        ? "Disparando laudo HTML completo do acidente para os Administradores via Resend..."
+                        : emailStatus?.message || "Todos os Administradores ativos são notificados automaticamente (ou adicione um e-mail extra)."}
                     </span>
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => setShowEmailInput(!showEmailInput)}
-                  className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-yellow-400 text-[11px] font-bold uppercase tracking-wider border border-yellow-500/30 transition-colors shrink-0 cursor-pointer"
-                >
-                  {showEmailInput ? "Ocultar E-mail" : "Enviar / Reenviar E-mail"}
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={emailStatus?.sending}
+                    onClick={() => onSendEmailAlert(accident)}
+                    className="px-3 py-1.5 rounded-lg bg-yellow-500 hover:bg-yellow-400 disabled:opacity-50 text-black text-[11px] font-bold uppercase tracking-wider transition-colors cursor-pointer"
+                  >
+                    Notificar Admins Agora
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowEmailInput(!showEmailInput)}
+                    className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-yellow-400 text-[11px] font-bold uppercase tracking-wider border border-yellow-500/30 transition-colors cursor-pointer"
+                  >
+                    {showEmailInput ? "Ocultar E-mail" : "+ E-mail Extra"}
+                  </button>
+                </div>
               </div>
 
               {showEmailInput && (

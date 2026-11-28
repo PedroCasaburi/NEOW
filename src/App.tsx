@@ -130,16 +130,19 @@ export default function App() {
     currentUserRef.current = currentUser;
   }, [currentUser]);
 
-  // Envia e-mail de notificação de acidente via canal dedicado Resend (/api/resend/accident-alert)
+  // Envia e-mail de notificação de acidente via canal dedicado Resend (/api/resend/accident-alert) para todos os Administradores + e-mail opcional do Pop-up
   const handleSendAccidentEmail = useCallback(async (accident: AccidentEvent, customEmail?: string) => {
     setAccidentEmailStatus({
       sending: true,
       sent: false,
-      message: "Enviando notificação de emergência via Resend..."
+      message: "Enviando laudo de emergência via Resend para os Administradores..."
     });
 
-    const targetEmail = (customEmail || currentUserRef.current?.email || "").trim();
-    const res = await dataService.sendAccidentEmailAlert(accident, targetEmail ? [targetEmail] : []);
+    const explicitEmail = (customEmail || "").trim();
+    const res = await dataService.sendAccidentEmailAlert(
+      accident,
+      explicitEmail && explicitEmail.includes("@") ? [explicitEmail] : []
+    );
 
     setAccidentEmailStatus({
       sending: false,
@@ -193,10 +196,13 @@ export default function App() {
       // 3. Registra no Supabase + LocalStorage simultaneamente via dataService
       await dataService.recordAccident(accident);
 
-      // 4. Se o usuário logado possuir e-mail válido cadastrado, dispara notificação automática via Resend
-      const userEmail = currentUserRef.current?.email?.trim();
-      if (autoSendEmail && userEmail && userEmail.includes("@")) {
-        void handleSendAccidentEmail(accident, userEmail);
+      // 4. Dispara notificação automática via Resend para todos os usuários cadastrados como Administradores (MASTER e COMPANY_ADMIN)
+      if (autoSendEmail) {
+        const loggedAdminEmail =
+          (currentUserRef.current?.role === "MASTER" || currentUserRef.current?.role === "COMPANY_ADMIN")
+            ? currentUserRef.current?.email?.trim()
+            : undefined;
+        void handleSendAccidentEmail(accident, loggedAdminEmail);
       }
     },
     [handleSendAccidentEmail]
@@ -322,7 +328,7 @@ export default function App() {
             if (updatedSession?.role && updatedSession.role !== userRole) {
               setUserRole(updatedSession.role);
             }
-          } catch {}
+          } catch { }
         }
       }
     };
@@ -984,7 +990,7 @@ export default function App() {
         setShowForgotPasswordModal(false);
         return;
       }
-    } catch {}
+    } catch { }
 
     setLoginError(authRes.message || "Usuário ou senha incorretos.");
   };
@@ -1162,16 +1168,16 @@ export default function App() {
     return (
       <>
         {authView === "REGISTER" ? (
-          <Register 
-            onRegister={handleRegister} 
+          <Register
+            onRegister={handleRegister}
             onGoBack={() => {
               setAuthView("LOGIN");
               setLoginError("");
-            }} 
+            }}
           />
         ) : (
-          <Login 
-            onLogin={handleLogin} 
+          <Login
+            onLogin={handleLogin}
             onGoToRegister={() => {
               setAuthView("REGISTER");
               setLoginError("");
@@ -1182,7 +1188,7 @@ export default function App() {
               setLoginSuccessMessage("");
               setShowForgotPasswordModal(true);
             }}
-            error={loginError} 
+            error={loginError}
             successMessage={loginSuccessMessage}
           />
         )}
@@ -1205,8 +1211,8 @@ export default function App() {
         />
 
         {/* Banner de Gestão de Cookies e Consentimento LGPD */}
-        <CookieConsentBanner 
-          onOpenPrivacyPolicy={() => setShowPrivacyPolicyModal(true)} 
+        <CookieConsentBanner
+          onOpenPrivacyPolicy={() => setShowPrivacyPolicyModal(true)}
         />
       </>
     );
@@ -1252,13 +1258,11 @@ export default function App() {
         </div>
       )}
 
-      {/* Pop-up Global de Alerta de Acidente em Tempo Real (com Sirene Sonora, Métricas 100/100 e Notificação Resend) */}
+      {/* Pop-up Global de Alerta de Acidente em Tempo Real (com Sirene Sonora, Métricas 100/100 e Notificação Resend para Administradores) */}
       <AccidentAlertPopup
         accident={activeAccidentPopup}
         isSirenMuted={isSirenMuted}
-        emailSending={accidentEmailStatus.sending}
-        emailSent={accidentEmailStatus.sent}
-        emailStatusMessage={accidentEmailStatus.message}
+        emailStatus={accidentEmailStatus}
         defaultRecipientEmail={currentUser.email || ""}
         onToggleMuteSiren={() => {
           if (isSirenMuted) {
@@ -1272,19 +1276,19 @@ export default function App() {
         onAcknowledge={(acc) => {
           void handleAcknowledgeAccident(acc);
         }}
-        onClose={() => {
+        onDismissPopup={() => {
           stopAccidentSiren();
           setIsSirenMuted(true);
           setActiveAccidentPopup(null);
         }}
-        onViewOnMap={(empId) => {
+        onNavigateToMap={(empId) => {
           stopAccidentSiren();
           setIsSirenMuted(true);
           setActiveAccidentPopup(null);
           if (empId) setSelectedEmployeeId(empId);
           setView("MAP");
         }}
-        onOpenHistoryTab={() => {
+        onOpenIncidentHistory={() => {
           stopAccidentSiren();
           setIsSirenMuted(true);
           setActiveAccidentPopup(null);
@@ -1297,7 +1301,7 @@ export default function App() {
       />
 
       {view === "HOME" ? (
-        <Dashboard 
+        <Dashboard
           username={username}
           userRole={userRole}
           employees={employees}
@@ -1327,7 +1331,7 @@ export default function App() {
           onNavigateToMap={(empId?: string) => {
             if (empId) setSelectedEmployeeId(empId);
             setView("MAP");
-          }} 
+          }}
           onLogout={handleLogout}
           onUpdateUser={handleUpdateUser}
           onOpenHelmetModal={() => setShowHelmetModal(true)}
@@ -1341,7 +1345,7 @@ export default function App() {
           {/* Barra Lateral / Sidebar Responsiva */}
           <div className="flex flex-col md:w-80 shrink-0 border-b md:border-b-0 md:border-r border-zinc-800 bg-zinc-900">
             <div className="p-3 bg-zinc-900 flex items-center justify-between border-b border-zinc-800">
-              <button 
+              <button
                 onClick={() => setView("HOME")}
                 className="text-zinc-400 hover:text-white flex items-center gap-2 transition-colors cursor-pointer text-xs font-bold uppercase tracking-widest p-2 rounded-xl hover:bg-zinc-800"
                 aria-label="Voltar para o Painel Principal"
@@ -1361,14 +1365,14 @@ export default function App() {
             </div>
 
             <div className={`md:block ${showMobileSidebar ? "block" : "hidden md:block"}`}>
-              <Sidebar 
-                employees={employees} 
+              <Sidebar
+                employees={employees}
                 helmets={helmets}
-                selectedEmployeeId={selectedEmployeeId} 
+                selectedEmployeeId={selectedEmployeeId}
                 onSelectEmployee={(id) => {
                   setSelectedEmployeeId(id);
                   setShowMobileSidebar(false);
-                }} 
+                }}
                 onIgnoreEmergency={ignoreEmergency}
               />
             </div>
@@ -1378,35 +1382,35 @@ export default function App() {
           <main className="flex-1 flex flex-col min-h-screen overflow-y-auto">
             {/* Mapa ao Vivo */}
             <div className="h-[50vh] min-h-[380px] lg:h-[60vh] relative border-b border-zinc-800 w-full">
-              <Map 
-                employees={employees} 
+              <Map
+                employees={employees}
                 helmets={helmets}
-                selectedEmployeeId={selectedEmployeeId} 
-                onSelectEmployee={setSelectedEmployeeId} 
+                selectedEmployeeId={selectedEmployeeId}
+                onSelectEmployee={setSelectedEmployeeId}
                 userLocation={userLocation}
                 userRole={userRole}
               />
-              
+
               {/* Map Overlay Controls */}
               <div className="absolute bottom-4 left-4 z-[1000] flex flex-col gap-2 pointer-events-auto">
-                 <div className="bg-zinc-900/90 backdrop-blur-md p-3 sm:p-4 rounded-2xl border border-zinc-800 shadow-2xl">
-                    <div className="flex items-center gap-2.5 mb-2">
-                       <div className="w-2 h-2 rounded-full bg-green-500 animate-pulse" />
-                       <span className="text-[11px] font-bold text-zinc-300 uppercase tracking-wider">
-                         {stats.systemStatus === "EMERGENCY" ? "Alerta de Emergência Ativo" : "Sistema Nominal"}
-                       </span>
+                <div className="bg-zinc-900/90 backdrop-blur-md p-3 sm:p-4 rounded-2xl border border-zinc-800 shadow-2xl">
+                  <div className="flex items-center gap-2.5 mb-2">
+                    <div className="w-2 h-2 rounded-full bg-green-500 animate-pulse" />
+                    <span className="text-[11px] font-bold text-zinc-300 uppercase tracking-wider">
+                      {stats.systemStatus === "EMERGENCY" ? "Alerta de Emergência Ativo" : "Sistema Nominal"}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3 text-xs">
+                    <div>
+                      <div className="text-[9px] text-zinc-500 uppercase font-bold">Capacetes Ativos</div>
+                      <div className="text-base font-bold text-zinc-100">{employees.filter(e => e.status !== "OFFLINE").length}</div>
                     </div>
-                    <div className="grid grid-cols-2 gap-3 text-xs">
-                       <div>
-                          <div className="text-[9px] text-zinc-500 uppercase font-bold">Capacetes Ativos</div>
-                          <div className="text-base font-bold text-zinc-100">{employees.filter(e => e.status !== "OFFLINE").length}</div>
-                       </div>
-                       <div>
-                          <div className="text-[9px] text-zinc-500 uppercase font-bold">Emergências</div>
-                          <div className="text-base font-bold text-red-500">{employees.filter(e => e.status === "EMERGENCY").length}</div>
-                       </div>
+                    <div>
+                      <div className="text-[9px] text-zinc-500 uppercase font-bold">Emergências</div>
+                      <div className="text-base font-bold text-red-500">{employees.filter(e => e.status === "EMERGENCY").length}</div>
                     </div>
-                 </div>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -1415,7 +1419,7 @@ export default function App() {
               <div className="flex-1 p-4 bg-zinc-950 border-b lg:border-b-0 lg:border-r border-zinc-800">
                 <VideoPlayer employee={selectedEmployee} />
               </div>
-              
+
               <div className="w-full lg:w-96 bg-zinc-900 p-5 md:p-6 overflow-y-auto max-h-96 lg:max-h-none">
                 <div className="flex items-center justify-between mb-4">
                   <h3 className="text-xs font-bold uppercase tracking-widest text-zinc-400 flex items-center gap-2">
@@ -1441,7 +1445,7 @@ export default function App() {
                               {emp.status === "EMERGENCY" ? "Alerta de Impacto (ESP32)" : "Capacete Desconectado"}
                             </p>
                             {emp.status === "EMERGENCY" && (
-                              <button 
+                              <button
                                 onClick={() => ignoreEmergency(emp.id)}
                                 className="text-[9px] bg-zinc-800 hover:bg-zinc-700 text-zinc-300 px-2 py-0.5 rounded border border-zinc-700 transition-colors"
                               >
@@ -1500,8 +1504,8 @@ export default function App() {
       />
 
       {/* Banner de Gestão de Cookies e Consentimento LGPD */}
-      <CookieConsentBanner 
-        onOpenPrivacyPolicy={() => setShowPrivacyPolicyModal(true)} 
+      <CookieConsentBanner
+        onOpenPrivacyPolicy={() => setShowPrivacyPolicyModal(true)}
       />
 
       {/* Modal de Recuperação de Senha com OTP */}

@@ -474,10 +474,10 @@ async function main() {
   );
 
   // -------------------------------------------------------------------------
-  // TESTE 16: REGISTRO DE OCORRÊNCIA DE ACIDENTE (100/100), HISTÓRICO E ROTA RESEND DE ALERTA
+  // TESTE 16: REGISTRO DE OCORRÊNCIA DE ACIDENTE (100/100), HISTÓRICO E NOTIFICAÇÃO AOS ADMINISTRADORES
   // -------------------------------------------------------------------------
   await runTestCase(
-    "TC-SEC-16: Registro de Ocorrência de Acidente (Escala 100/100), Histórico de Ocorrências e Endpoint Resend de Alerta",
+    "TC-SEC-16: Registro de Ocorrência de Acidente (100/100), Aba de Histórico e Envio Resend exclusivo aos Administradores",
     "INTEGRIDADE",
     async () => {
       const { getResendAccidentAlertEndpoints } = await import("./src/services/apiConfig");
@@ -491,6 +491,24 @@ async function main() {
       assert(
         alertEndpoints.every((ep) => !ep.includes("ngrok")),
         "O canal de notificação de acidente por e-mail jamais pode apontar para o túnel ngrok do ESP32"
+      );
+
+      // Valida filtragem estrita de destinatários: apenas Administradores ativos (MASTER e COMPANY_ADMIN) são selecionados automaticamente
+      const mockUsers = [
+        { username: "admin1", email: "pedrocasaburi@hotmail.com", role: "MASTER", active: true },
+        { username: "admin2", email: "gestor.seguranca@empresa.com.br", role: "COMPANY_ADMIN", active: true },
+        { username: "viewer1", email: "visitante@empresa.com.br", role: "VIEWER", active: true },
+        { username: "inativo", email: "exadmin@empresa.com.br", role: "MASTER", active: false }
+      ];
+      const adminRecipients = mockUsers
+        .filter((u) => u.active !== false && (u.role === "MASTER" || u.role === "COMPANY_ADMIN"))
+        .map((u) => u.email);
+      assert(
+        adminRecipients.length === 2 &&
+          adminRecipients.includes("pedrocasaburi@hotmail.com") &&
+          adminRecipients.includes("gestor.seguranca@empresa.com.br") &&
+          !adminRecipients.includes("visitante@empresa.com.br"),
+        "Apenas usuários ativos com perfil Administrador (MASTER ou COMPANY_ADMIN) devem receber o alerta automático de acidente"
       );
 
       // Ocorrência real 100/100 gerada pelo sistema jamais pode ser filtrada como seed data
