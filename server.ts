@@ -465,6 +465,7 @@ async function startServer() {
     email: string;
     phone: string;
     password: string;
+    active?: boolean;
     token_version?: number;
     last_password_change?: string;
   }

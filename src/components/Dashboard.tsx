@@ -461,11 +461,11 @@ export default function Dashboard({
             onAcknowledgeAll={async () => {
               if (onAcknowledgeAllAccidents) await onAcknowledgeAllAccidents();
             }}
-            onInspectPopup={(acc) => {
+            onInspectAccidentPopup={(acc) => {
               if (onInspectAccidentPopup) onInspectAccidentPopup(acc);
             }}
             onNavigateToMap={onNavigateToMap}
-            onSendEmailAlert={async (acc) => {
+            onSendAccidentEmail={async (acc) => {
               if (onSendAccidentEmail) await onSendAccidentEmail(acc);
             }}
             onSimulateCriticalAccident={() => {
